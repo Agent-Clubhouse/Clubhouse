@@ -95,6 +95,7 @@ global:leave_group_project readOnly=false destructive=true openWorld=false
 global:link_projects readOnly=false destructive=false openWorld=false
 global:list_abilities readOnly=true destructive=false openWorld=false
 global:list_actions readOnly=true destructive=false openWorld=false
+global:list_agent_mcp_servers readOnly=true destructive=false openWorld=false
 global:list_agent_parts readOnly=true destructive=false openWorld=false
 global:list_agent_templates readOnly=true destructive=false openWorld=false
 global:list_agents readOnly=true destructive=false openWorld=false

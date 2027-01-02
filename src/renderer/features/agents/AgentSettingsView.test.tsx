@@ -73,13 +73,14 @@ describe('AgentSettingsView shell', () => {
       expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
     });
 
-    it('shows the builder on a managed agent\'s Instructions, Skills and MCP pages', async () => {
+    it('shows the builder on a managed agent\'s Instructions and Skills pages and the unified MCP servers view on MCP', async () => {
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ managed: { version: 1, blocks: [], skills: [], mcps: [] } });
       const getSetup = vi.spyOn(window.clubhouse.managed, 'getSetup').mockResolvedValue({ ok: true, value: { version: 1, blocks: [], skills: [], mcps: [] } } as never);
       const { rerender } = await renderSettings();
       expect(await screen.findByTestId('managed-builder-instructions')).toBeInTheDocument();
       expect(screen.getByTestId('managed-builder-skills')).toBeInTheDocument();
-      expect(screen.getByTestId('managed-builder-mcp')).toBeInTheDocument();
+      expect(screen.getByTestId('unified-mcp-servers')).toBeInTheDocument();
+      expect(screen.getByTestId('unified-mcp-add-local')).toBeInTheDocument();
       expect(await screen.findByTestId('managed-preview')).toBeInTheDocument();
       // A re-render with an equal agent doesn't load the setup again.
       const loads = getSetup.mock.calls.length;

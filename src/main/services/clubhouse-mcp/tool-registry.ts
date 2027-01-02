@@ -288,6 +288,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     link_projects: INTERNAL_WRITE,
     list_abilities: INTERNAL_READ,
     list_actions: INTERNAL_READ,
+    list_agent_mcp_servers: INTERNAL_READ,
     list_agent_parts: INTERNAL_READ,
     list_agent_templates: INTERNAL_READ,
     list_agents: INTERNAL_READ,

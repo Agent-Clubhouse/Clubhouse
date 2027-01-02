@@ -9,7 +9,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { isRemoteAgentId, isRemoteProjectId } from '../../stores/remoteProjectStore';
 import { AgentActionsPage } from '../actions/AgentActionsPage';
 import { ManagedBuilder, PreviewPane } from '../managed/ManagedBuilder';
-import { RemoteMcpServers } from '../remote-mcp/RemoteMcpServers';
+import { UnifiedMcpServers } from '../mcp/UnifiedMcpServers';
 import { ManagedHelperTemplateField } from '../managed/ManagedAgentSettingsFields';
 import { AgentConfigRecoveryNotice } from './AgentConfigRecoveryNotice';
 import { AgentGrantsSettings } from './AgentGrantsSettings';
@@ -150,10 +150,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
       </div>
     ),
     mcp: (
-      <>
-        {builder && <ManagedBuilder target={builder} tab="mcp" />}
-        <RemoteMcpServers agentId={agent.id} agentName={agent.name} />
-      </>
+      <UnifiedMcpServers agentId={agent.id} agentName={agent.name} managedTarget={builder} />
     ),
     settings: managedSettings,
     grants: grantsSettings,

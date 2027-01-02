@@ -120,7 +120,7 @@ describe('DispatcherSettingsView', () => {
       expect(window.clubhouse.dispatcher.setEnabled).toHaveBeenCalledWith(true);
       await waitFor(() => expect(screen.getByRole('switch', { name: 'Turn on Dispatcher' }).getAttribute('aria-checked')).toBe('true'));
       const headings = screen.getAllByRole('heading', { level: 3 }).map((el) => el.textContent);
-      expect(headings).toEqual(['Identity', 'Behavior', 'Connected agents', 'Scribe', 'Remote servers', 'Reset']);
+      expect(headings).toEqual(['Identity', 'Behavior', 'Connected agents', 'Scribe', 'MCP servers', 'Reset']);
     });
 
     it('has no model, context, access or "runs in" fields', async () => {
@@ -780,6 +780,43 @@ describe('DispatcherSettingsView', () => {
       fireEvent.click(screen.getByTestId('dispatcher-forget'));
       await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });
       expect((await screen.findByTestId('dispatcher-forget-error')).textContent).toBe('Couldn’t finish the reset. Choose Forget everything again to retry.');
+    });
+  });
+
+  describe('MCP servers', () => {
+    it('shows the built-in Clubhouse bridge alongside the Dispatcher’s remote OAuth servers', async () => {
+      const listSpy = vi.spyOn(window.clubhouse.remoteMcp, 'list').mockResolvedValue([{
+        id: 'disp-srv-1',
+        name: 'Linear',
+        url: 'https://mcp.linear.app/mcp',
+        scopes: 'read',
+        toolAccess: 'read' as const,
+        status: 'connected' as const,
+        signingIn: false,
+        toolCount: 4,
+        allowedToolCount: 2,
+        wake: { enabled: true, idleMinutes: 10, burstSeconds: 30, check: { mode: 'tool' as const, tool: 'list_unread', args: {}, field: '' } },
+      }]);
+      try {
+        await renderOn();
+        const section = screen.getByTestId('unified-mcp-servers');
+        expect(within(section).getByRole('heading', { level: 3, name: 'MCP servers' })).toBeInTheDocument();
+        const clubhouse = within(section).getByTestId('unified-mcp-row-clubhouse');
+        expect(clubhouse).toHaveTextContent('Clubhouse');
+        expect(clubhouse).toHaveTextContent('Local');
+        expect(clubhouse).toHaveTextContent('Built-in');
+        expect(clubhouse).toHaveTextContent('Always on');
+        const linear = await within(section).findByTestId('remote-mcp-server-disp-srv-1');
+        expect(linear).toHaveTextContent('Linear');
+        expect(linear).toHaveTextContent('Remote OAuth');
+        expect(within(linear).getByTestId('remote-mcp-status')).toHaveTextContent('Signed in');
+        expect(linear).toHaveTextContent('Read-only');
+        expect(linear).toHaveTextContent('Wake polling');
+        expect(within(section).getByTestId('unified-mcp-add-remote')).toBeInTheDocument();
+        expect(within(section).queryByTestId('unified-mcp-add-local')).not.toBeInTheDocument();
+      } finally {
+        listSpy.mockRestore();
+      }
     });
   });
 

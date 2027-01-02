@@ -12,7 +12,7 @@ import { RemoteMcpForm } from './RemoteMcpForm';
 
 const ACTION = 'agent_settings_save';
 
-function useRemoteMcpServers(agentId: string) {
+export function useRemoteMcpServers(agentId: string) {
   const [servers, setServers] = useState<RemoteMcpServerView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const latest = useRef(0);
@@ -39,7 +39,7 @@ function useRemoteMcpServers(agentId: string) {
 }
 
 /** What the agent has from it, in one line. */
-function toolsLine(server: RemoteMcpServerView): string {
+export function toolsLine(server: RemoteMcpServerView): string {
   const tools = (count: number) => `${count} ${count === 1 ? 'tool' : 'tools'}`;
   if (server.allowedToolCount === server.toolCount) return tools(server.toolCount);
   return `${server.allowedToolCount} of ${tools(server.toolCount)}, read only`;
