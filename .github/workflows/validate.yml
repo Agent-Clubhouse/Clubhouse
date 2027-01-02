@@ -1127,21 +1127,8 @@ jobs:
             echo "::error::No Linux packages were produced"
             exit 1
           fi
-      - name: Check the .rpm holds the app (#2549)
-        run: |
-          RPM=$(find out/make -name "*.rpm" -type f | head -n 1)
-          if [ -z "$RPM" ]; then
-            echo "::error::No .rpm was produced"
-            exit 1
-          fi
-          rpm -qlp "$RPM" > rpm-files.txt
-          echo "$(wc -l < rpm-files.txt) files in $RPM"
-          for f in /usr/bin/clubhouse /usr/lib/clubhouse/clubhouse /usr/share/applications/clubhouse.desktop; do
-            if ! grep -qx "$f" rpm-files.txt; then
-              echo "::error::$f is missing from $RPM"
-              exit 1
-            fi
-          done
+      - name: Check .deb and .rpm contents (#2549, #6899)
+        run: node scripts/ci/check-linux-packages.mjs out/make
       - name: Check the glibc floor of native modules
         run: scripts/ci/check-linux-glibc.sh 2.36
 

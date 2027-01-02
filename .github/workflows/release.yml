@@ -496,6 +496,9 @@ jobs:
       - name: Build Linux packages
         run: npx electron-forge make --arch=${{ matrix.arch }}
 
+      - name: Check .deb and .rpm contents (#2549, #6899)
+        run: node scripts/ci/check-linux-packages.mjs out/make
+
       - name: Check the glibc floor of native modules
         # The oldest Linux the app runs on: raise it only on purpose (#3080).
         run: scripts/ci/check-linux-glibc.sh 2.36
