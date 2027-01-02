@@ -10,6 +10,7 @@ import { isSupportedRemotePtySize } from '../../shared/terminal-geometry';
 import { tel } from '../telemetry/facade';
 import { appLog } from './log-service';
 import * as ptyManager from './pty-manager';
+import { errorText } from '../../shared/error-text';
 
 export const TERMINAL_UNAVAILABLE = 'terminal_unavailable';
 export const MAX_SHELLS_PER_CONNECTION = 8;
@@ -423,7 +424,7 @@ export class ControllerShells {
     try {
       snapshot = await this.deps.readScreen(sessionId, 'pty:reattach-shell:ack');
     } catch (err) {
-      appLog('core:annex', 'error', 'pty:reattach-shell snapshot failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      appLog('core:annex', 'error', 'pty:reattach-shell snapshot failed', { meta: { error: errorText(err) } });
       tel.exception(Object.assign(new Error('annex_shell_reattach_snapshot_failed'), { stack: undefined }), { origin: 'main', handled: true });
       failure = 'internal_error';
     }

@@ -13,6 +13,7 @@ import { getIdentity } from './annex-identity';
 import { appLog } from './log-service';
 import { auditChanged, currentSettingsOrigin } from './settings-audit';
 import { bindCreatedRecords, capturePairing, onPairingRetired, PairingNotCurrentError, rebindRecord, recordActive, remotePeers } from './pairing-bindings';
+import { errorText } from '../../shared/error-text';
 
 interface Saved { version: 1; records: ProjectLinkRecord[]; migrated: string[]; forgotten?: ForgottenComputers }
 export interface ProjectLinksChange { source?: string; recordsChanged: boolean }
@@ -51,7 +52,7 @@ export class ProjectLinksStore {
       parseIncoming: (raw) => parseIncomingProjectLinkRecords(raw, PROJECT_LINKS_MAX_RECORDS, (options.now ?? Date.now)()),
       merge: (state, incoming) => { const { records } = this.take(state.records, incoming, state.forgotten); return records === state.records ? state : { ...state, records }; },
       publishable: (r) => this.acts(r), committed: () => { this.revision++; },
-      observerFailed: (error) => { appLog('core:annex', 'warn', 'Project link observer failed', { meta: { error: error instanceof Error ? error.message : String(error) } }); },
+      observerFailed: (error) => { appLog('core:annex', 'warn', 'Project link observer failed', { meta: { error: errorText(error) } }); },
     });
   }
   private get max(): number { return this.options.maxRecords ?? PROJECT_LINKS_MAX_RECORDS; }

@@ -35,6 +35,7 @@ import { IPC } from '../../shared/ipc-channels';
 import { getDispatcherFolders } from './dispatcher/dispatcher-paths';
 import { pathExists } from './fs-utils';
 import { providerDescriptor } from '../../shared/providers/descriptors';
+import { errorText } from '../../shared/error-text';
 
 const NS = 'core:hook-server-toggle';
 
@@ -241,7 +242,7 @@ export async function applyEnabledForOrchestrator(orchestratorId: string): Promi
     } catch (err) {
       // telemetry-exempt: logged as an error and shown to the user as a repair notice
       repairNotice?.send(agentId,
-        `${repairNotice.cliName} hook setup failed: ${err instanceof Error ? err.message : String(err)}. Review the hook file and restart after repair.`);
+        `${repairNotice.cliName} hook setup failed: ${errorText(err)}. Review the hook file and restart after repair.`);
       logFailure(NS, 'Failed to re-inject hooks for agent', err, { agentId, orchestrator: orchestratorId }, 'error');
     }
   }

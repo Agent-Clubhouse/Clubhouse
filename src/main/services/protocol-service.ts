@@ -23,6 +23,7 @@ import {
   extractProtocolUrlFromArgv,
   type ResolvedProtocolAction,
 } from '../protocol-handler';
+import { errorText } from '../../shared/error-text';
 
 export interface ProtocolHandlerDeps {
   /** Returns the main window, or null if it isn't created yet. */
@@ -45,7 +46,7 @@ export async function dispatchProtocolUrl(url: string, deps: ProtocolHandlerDeps
   } catch (err) {
     // telemetry-exempt: logged locally; the URL still resolves with no projects.
     appLog('core:protocol', 'error', 'Failed to list projects for protocol dispatch', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
+      meta: { error: errorText(err) },
     });
     projects = [];
   }

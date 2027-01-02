@@ -28,6 +28,7 @@ import { groupProjectHost } from './group-project-host';
 import { restoreAll } from './config-pipeline';
 import { stopAnnexVoice } from './annex-voice-lifecycle';
 import { shutdownCompleted, shutdownStarted, shutdownStep } from '../telemetry/lifecycle';
+import { errorText } from '../../shared/error-text';
 
 /** Past each driver's own close grace (Copilot: 5s to detach, then 5s to stop). */
 const CHAT_STOP_TIMEOUT_MS = 10_000;
@@ -98,7 +99,7 @@ const coordinator: ShutdownCoordinator = createShutdownCoordinator({
   }),
   telemetry: { started: () => shutdownStarted(), step: shutdownStep, completed: () => shutdownCompleted() },
   onCleanupError: (operation, error) => {
-    appLog('core:shutdown', 'error', `Failed to ${operation}: ${error instanceof Error ? error.message : String(error)}`);
+    appLog('core:shutdown', 'error', `Failed to ${operation}: ${errorText(error)}`);
   },
   deadlineMs: SHUTDOWN_DEADLINE_MS,
   restoreReserveMs: RESTORE_RESERVE_MS,

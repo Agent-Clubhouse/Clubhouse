@@ -16,6 +16,7 @@ import { annexLinkHealth } from './annex-link-status';
 import { annexStatusChanged } from './annex-status-signal';
 import { appLog } from './log-service';
 import { socketLiveness } from './timing';
+import { errorText } from '../../shared/error-text';
 
 /** Target: the subscription a connection is being served. */
 export interface ServedSubscription {
@@ -219,7 +220,7 @@ export function stopServing(link: Link): void {
 /** A subscriber's callback must never break the connection. */
 export function notify(fn: () => void): void {
   try { fn(); } catch (err) { // telemetry-exempt: logged; a subscriber's own failure
-    appLog('core:annex', 'error', 'An Annex subscription handler failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:annex', 'error', 'An Annex subscription handler failed', { meta: { error: errorText(err) } });
   }
 }
 

@@ -1,4 +1,5 @@
 import { settleWithin } from './timing';
+import { errorText } from '../../shared/error-text';
 /**
  * Checks the per-agent context choice (#2660) against what the CLI offers for
  * the model, when it's saved and again at launch. The check only reads a
@@ -28,7 +29,7 @@ export async function contextWindowOptionsFor(projectPath: string, orchestrator:
     return await contextWindowOptionsFrom(provider, model, opts);
   } catch (err) {
     // telemetry-exempt: shown as unavailable; a saved choice isn't applied.
-    appLog('core:agent', 'info', 'Could not read context options', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:agent', 'info', 'Could not read context options', { meta: { error: errorText(err) } });
     return UNREADABLE;
   }
 }
@@ -75,7 +76,7 @@ export async function contextWindowForLaunch(projectPath: string, orchestrator: 
     // Dynamic: agent-config imports this file for its own check.
     const { clearContextWindow } = await import('./agent-config');
     await clearContextWindow(projectPath, agentId, message).catch((err: unknown) => {
-      appLog('core:agent', 'warn', 'Could not clear the context choice', { meta: { agentId, error: err instanceof Error ? err.message : String(err) } });
+      appLog('core:agent', 'warn', 'Could not clear the context choice', { meta: { agentId, error: errorText(err) } });
     });
   }
   appLog('core:agent', 'warn', message, { meta: { agentId, orchestrator, model } });

@@ -40,6 +40,7 @@ import { getProjectState, isProjectStateReady } from './project-state-store';
 import * as projectStore from './project-store';
 import type { RemoteAgentState } from './remote-agent-event-feed';
 import { pendingCall } from './timing';
+import { errorText } from '../../shared/error-text';
 
 /**
  * A snapshot's reads get this long, then count as a failure. Everyone waiting on a
@@ -363,7 +364,7 @@ function serveTier2Waiters(sources: SnapshotSources, dirtyRevision: number): { s
     } catch (err) { // telemetry-exempt: logged, and counted as a failed snapshot
       result.sendFailed = true;
       recordSnapshotFailure('send_failed');
-      appLog('core:annex', 'error', 'Failed to complete a first snapshot', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      appLog('core:annex', 'error', 'Failed to complete a first snapshot', { meta: { error: errorText(err) } });
     }
   }
   return result;
@@ -776,7 +777,7 @@ function startSnapshotBuild(): void {
     }
   }).catch((err) => {
     if (generation !== refreshGeneration) return;
-    const meta = { error: err instanceof Error ? err.message : String(err) };
+    const meta = { error: errorText(err) };
     if (broadcast) appLog('core:annex', 'error', 'broadcastSnapshotRefresh failed', { meta });
     if (firstSnapshotWaiters.size > 0) appLog('core:annex', 'error', 'Failed to send snapshot on connect', { meta });
     setSnapshotBlock('failed');

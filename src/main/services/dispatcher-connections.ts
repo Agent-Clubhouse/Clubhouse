@@ -1,6 +1,7 @@
 import { setAsideStateFile } from '../util/state-file-backup';
 import { replaceFile } from '../util/atomic-file';
 import { orIfMissing } from '../util/missing-file';
+import { errorText } from '../../shared/error-text';
 /**
  * Direct agent-to-agent links the Dispatcher made (#2661), and their
  * provenance. Each entry is one direction of one pair. An end is any local,
@@ -159,7 +160,7 @@ async function readStoreFile(options: { strict?: boolean } = {}): Promise<StoreS
   } catch (err) {
     if (options.strict) throw new Error('Saved Dispatcher connections could not be read. Their file was left unchanged.');
     // telemetry-exempt: logged by quarantine; the store continues empty
-    await quarantine(file, err instanceof Error ? err.message : String(err));
+    await quarantine(file, errorText(err));
     return empty;
   }
   const record = data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : null;

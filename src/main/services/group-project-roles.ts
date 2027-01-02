@@ -25,6 +25,7 @@ import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { departedRoleRevocationPrecondition, groupWritePrecondition } from './group-project-write-authority';
 import type { SettingsCommitPrecondition } from './settings-store';
+import { errorText } from '../../shared/error-text';
 
 export type GroupProjectRole = 'lead' | 'admin';
 interface HumanRoleCommitOptions { preparedRevision?: (revision: string) => void; precondition?: SettingsCommitPrecondition }
@@ -189,7 +190,7 @@ export function watchGroupProjectRoles(): () => void {
   if (stopRoles) return stopRoles;
   void migrateGroupProjectRoles().catch((err) => {
     // telemetry-exempt: retried at the next start, and the admins keep nothing until it runs; logged
-    appLog('core:group-project', 'error', 'Could not give group project admins their grants', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:group-project', 'error', 'Could not give group project admins their grants', { meta: { error: errorText(err) } });
   });
   const off = groupProjectHost.onChange((change) => {
     if (change.part !== 'deleted') return;

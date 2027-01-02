@@ -1,4 +1,5 @@
 import { createReplicaDisk, createReplicaStore } from './replica-store';
+import { errorText } from '../../shared/error-text';
 /**
  * The durable replica of linked project state (shared/linked-project-state.ts):
  * Pin and Mark inactive records for linked copies, shared by Annex Network
@@ -30,7 +31,7 @@ export class LinkedProjectStateStore implements ReplicaStore<LinkedProjectStateR
       pairingChanged: 'Linked project state pairing changed.',
       parseIncoming: (raw) => parseIncomingLinkedStateRecords(raw, LINKED_PROJECT_STATE_MAX_RECORDS, (options.now ?? Date.now)()),
       merge: (state, incoming) => { const records = mergeLinkedStateRecords(state.records, incoming); return records === state.records ? state : { version: 1, records }; },
-      observerFailed: (error) => { appLog('core:annex', 'warn', 'Linked project state observer failed', { meta: { error: error instanceof Error ? error.message : String(error) } }); },
+      observerFailed: (error) => { appLog('core:annex', 'warn', 'Linked project state observer failed', { meta: { error: errorText(error) } }); },
     });
   }
   private get(): Saved { return this.replica.get(); }

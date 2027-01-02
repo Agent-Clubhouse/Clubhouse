@@ -3,6 +3,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { appLog } from './log-service';
 import { projectGitEnv } from './project-git-env';
+import { errorText } from '../../shared/error-text';
 
 const EXCLUDE_HEADER = '# Clubhouse agent manager';
 const MAX_EXCLUDE_BYTES = 1024 * 1024;
@@ -73,7 +74,7 @@ async function installLocalExcludes(projectPath: string, beforeChange?: () => vo
     beforeChange?.(); // A retired guarded creation is a refusal, not a soft exclude failure.
     // telemetry-exempt: a non-Git folder leaves the checkout untouched; logged, never thrown.
     appLog('core:agent-config', 'info', 'Could not update the repository exclude file; left unchanged', {
-      meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
+      meta: { projectPath, error: errorText(err) },
     });
     return 'skipped';
   }
@@ -105,7 +106,7 @@ async function installLocalExcludes(projectPath: string, beforeChange?: () => vo
     beforeChange?.(); // A retired guarded creation is a refusal, not a soft exclude failure.
     // telemetry-exempt: an unwritable exclude file leaves the checkout untouched; logged, never thrown.
     appLog('core:agent-config', 'warn', 'Could not update the repository exclude file; left unchanged', {
-      meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
+      meta: { projectPath, error: errorText(err) },
     });
     return 'skipped';
   }

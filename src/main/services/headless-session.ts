@@ -8,6 +8,7 @@ import { HeadlessUsageAccumulator } from './headless-usage';
 import { JsonlParser, StreamJsonEvent } from './jsonl-parser';
 import { appLog } from './log-service';
 import { knownQuickAgents, type QuickAgentRun } from './quick-agent-events';
+import { errorText } from '../../shared/error-text';
 
 export interface HeadlessSession {
   logRedactor?: LogRedactor;
@@ -78,7 +79,7 @@ export function runFinalizationStep(agentId: string, step: string, action: () =>
   } catch (error) {
     // telemetry-exempt: Diagnose locally even when telemetry is off; continue mandatory teardown.
     appLog('core:headless', 'error', 'Headless finalization step failed', {
-      meta: { agentId, step, error: error instanceof Error ? error.message : String(error) },
+      meta: { agentId, step, error: errorText(error) },
     });
   }
 }

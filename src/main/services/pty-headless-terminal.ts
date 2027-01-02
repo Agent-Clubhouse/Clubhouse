@@ -21,6 +21,7 @@ import type { SerializeAddon as HeadlessSerializeAddon } from '@xterm/addon-seri
 import type { WindowsPtyInfo } from '../../shared/windows-pty';
 import { snapshotSegments, type PtyBufferSnapshot } from '../../shared/pty-snapshot';
 import { appLog } from './log-service';
+import { errorText } from '../../shared/error-text';
 
 interface XtermModules {
   Terminal: typeof HeadlessTerminal;
@@ -177,7 +178,7 @@ function attachTerminal(agentId: string, session: HeadlessSession, mods: XtermMo
 function failSessionLoad(agentId: string, session: HeadlessSession, err: unknown): void {
   if (session.disposed || sessions.get(agentId) !== session) return;
   appLog('core:pty', 'error', 'Failed to load headless xterm chunk', {
-    meta: { agentId, error: err instanceof Error ? err.message : String(err) },
+    meta: { agentId, error: errorText(err) },
   });
   session.disposed = true;
   session.pendingOps.length = 0;
@@ -394,7 +395,7 @@ export async function serializeRawWithin(
   } catch (err) {
     // telemetry-exempt: logged as an error; no snapshot is returned and the caller falls back
     appLog('core:pty', 'error', 'Failed to load headless xterm chunk for raw snapshot', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
+      meta: { error: errorText(err) },
     });
     return null;
   }

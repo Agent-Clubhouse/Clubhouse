@@ -22,6 +22,7 @@ import {
   getProjectState, isProjectStateReady, onProjectStateChange, reprojectProjectState, setLinkedProjectStateWriter,
 } from './project-state-store';
 import { appLog } from './log-service';
+import { errorText } from '../../shared/error-text';
 
 export interface LinkedProjectStateOptions {
   linked: LinkedProjectStateStore;
@@ -53,7 +54,7 @@ export interface LinkedProjectState {
 }
 
 const warn = (message: string, err: unknown) => appLog('core:project-state', 'warn', message, {
-  meta: { error: err instanceof Error ? err.message : String(err) },
+  meta: { error: errorText(err) },
 });
 
 export function startLinkedProjectState(options: LinkedProjectStateOptions): LinkedProjectState {

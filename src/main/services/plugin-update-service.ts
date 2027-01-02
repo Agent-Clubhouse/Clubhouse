@@ -22,6 +22,7 @@ import { isValidPluginId } from '../../shared/manifest-validator';
 import { tel } from '../telemetry/facade';
 import { classifyFetchError } from '../telemetry/workspace';
 import { ATTR } from '../../shared/telemetry/attributes';
+import { errorText } from '../../shared/error-text';
 
 // ---------------------------------------------------------------------------
 // Config
@@ -175,7 +176,7 @@ async function checkForPluginUpdatesNow(): Promise<CheckAttempt> {
     return { result: { updates, incompatibleUpdates, checkedAt }, failed: false };
   } catch (err) {
     // telemetry-exempt: logged and returned as failed; the update_check span records it
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorText(err);
     appLog('marketplace:updates', 'error', `Plugin update check failed: ${msg}`);
     setStatus({ checking: false, error: msg });
     return { result: lastResult(), failed: true, error: err };
@@ -245,7 +246,7 @@ async function updatePluginNow(pluginId: string): Promise<PluginUpdateResult> {
     return { success: true, pluginId, newVersion: updateInfo.latestVersion };
   } catch (err) {
     // telemetry-exempt: logged and returned as failed; the update span records it
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorText(err);
     appLog('marketplace:updates', 'error', `Failed to update plugin ${pluginId}: ${msg}`);
 
     clearUpdating(pluginId);

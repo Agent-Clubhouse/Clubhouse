@@ -8,13 +8,14 @@ import { ATTR } from '../../shared/telemetry/attributes';
 import { isTelemetryActive, replaySpan, tel } from './facade';
 import { getInstallKind } from './install-kind';
 import type { ErrorType } from './types';
+import { errorText } from '../../shared/error-text';
 
 type Trigger = Parameters<typeof ATTR.updateTrigger>[0];
 type Result = Parameters<typeof ATTR.updateResult>[0];
 
 /** Map an update error onto the closed `error.type` set. Uses the message locally; never exports it. */
 export function classifyUpdateError(err: unknown): ErrorType {
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = errorText(err);
   const code = (err as { code?: string } | null)?.code;
   if (/checksum/i.test(msg)) return 'integrity_mismatch';
   if (/redirect/i.test(msg)) return 'redirect_blocked';
