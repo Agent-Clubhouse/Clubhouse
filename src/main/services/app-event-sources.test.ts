@@ -18,6 +18,7 @@ vi.mock('./project-store', () => ({ list: vi.fn(async () => [{ id: 'p1', path: '
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 import { finishHeadlessTurn, onAppEvent, publishAppEvent, publishFromHookEvent, resetAppEventBus, startHeadlessTurn, type AppEvent } from './app-event-bus';
+import * as permissionQueue from './annex-permission-queue';
 import { knownAgent, knownAgents, settleAgentDiffs, startAppEventSources, stopAppEventSources } from './app-event-sources';
 import { beginQuickAgentRun, type QuickAgentRun } from './quick-agent-events';
 
@@ -29,6 +30,7 @@ beforeEach(() => {
   exitListeners.length = 0;
 });
 afterEach(() => {
+  permissionQueue.reset();
   stopAppEventSources();
   resetAppEventBus();
 });
@@ -130,6 +132,29 @@ describe('app event sources', () => {
     await start();
     exitListeners[0]('a1', 0);
     expect(events).toMatchObject([{ type: 'agent.asleep', agentId: 'a1', exitCode: 0 }]);
+  });
+
+  it('clears pending permissions on agent exit even without the Annex listener (#4482)', async () => {
+    await start();
+    const { decision: exitedDecision } = permissionQueue.createPermission('a1', 'Bash', { command: 'ls' });
+    const { requestId: otherId } = permissionQueue.createPermission('a2', 'Edit', { file_path: 'x.ts' });
+
+    exitListeners[0]('a1', 0);
+
+    expect(await exitedDecision).toBe('timeout');
+    expect(permissionQueue.listPending().map((p) => p.requestId)).toEqual([otherId]);
+  });
+
+  it('does not clear a replacement quick run’s pending permission on a stale exit (#4482)', async () => {
+    await start();
+    const identity = { agentId: 'q1', name: 'Review', projectPath: '/p1' };
+    const stale = beginQuickAgentRun(identity);
+    beginQuickAgentRun({ ...identity, name: 'Replacement' });
+    const { requestId } = permissionQueue.createPermission('q1', 'Bash', { command: 'pwd' });
+
+    exitListeners[0]('q1', 1, stale);
+
+    expect(permissionQueue.listPending().map((p) => p.requestId)).toEqual([requestId]);
   });
 
   it('turns a helper’s completed turn into helper finished', async () => {

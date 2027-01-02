@@ -13,6 +13,7 @@ import type { DurableAgentConfig } from '../../shared/types';
 import { onAgentConfigChanged } from './agent-config-cache';
 import { listDurableChecked } from './agent-config-queries';
 import { onAgentExit } from './agent-exit-broadcast';
+import * as permissionQueue from './annex-permission-queue';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { forgetHookTurn, onAppEvent, publishAppEvent, publishFromChatEvent } from './app-event-bus';
 import { logFailure } from './log-failure';
@@ -218,6 +219,8 @@ export async function startAppEventSources(): Promise<void> {
       // Quick runs retain their ended state alongside their identity so a
       // late CLI hook cannot end the same run again.
       if (!knownQuickAgents().has(agentId)) forgetHookTurn(agentId);
+      // Pending approvals belong to the app, not the Annex listener (#4482).
+      permissionQueue.clearForAgent(agentId);
       publishAppEvent({ type: 'agent.asleep', agentId, exitCode });
       finishQuickAgentExit(agentId, exitCode);
     }),
