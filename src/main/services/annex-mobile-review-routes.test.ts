@@ -610,7 +610,7 @@ vi.mock('./annex-event-bus', () => ({
 vi.mock('./group-project-registry', () => ({ groupProjectRegistry: { list: async () => [], get: async () => null, update: async () => null, onChange: () => () => { } } }));
 vi.mock('./group-project-bulletin', () => ({ getBulletinBoard: () => ({ getDigest: async () => [], getTopicMessages: async () => [], getAllMessages: async () => [] }) }));
 vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: { getAllBindings: () => [] } }));
-vi.mock('./theme-service', () => ({ getActiveThemeId: () => 'catppuccin-mocha', getSettings: () => ({ themeId: 'catppuccin-mocha' }) }));
+vi.mock('./theme-service', () => ({ getSettings: () => ({ themeId: 'catppuccin-mocha' }) }));
 vi.mock('./annex-settings', () => ({
     networkEnabled: (s?: {
         networkEnabled?: boolean;

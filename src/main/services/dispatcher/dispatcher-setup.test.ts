@@ -15,9 +15,15 @@ vi.mock('../experimental-settings', () => ({ getSettings: () => ({}), isGraduate
 vi.mock('../helper-routing', () => ({ resolveAutoLevel: vi.fn() }));
 // The real runner is never reached: every test stubs it, so no CLI runs and no tokens are spent.
 vi.mock('../headless-prompt', () => ({ runHeadlessPrompt: vi.fn(async () => { throw new Error('a test reached the real runner'); }) }));
-// "Contacts no agent": nothing that starts, wakes or messages one may be called.
-vi.mock('../agent-system', () => ({ spawnAgent: vi.fn(), wakeAgent: vi.fn() }));
-vi.mock('./dispatcher-channel', () => ({ deliverToDispatcher: vi.fn(), wakeAndDeliver: vi.fn() }));
+// "Contacts no agent": every real export throws, so nothing that starts, wakes or messages one may be called.
+vi.mock('../agent-system', async (importOriginal) => {
+  const { throwingExports } = await import('../../../../test/throwing-module');
+  return throwingExports(await importOriginal<typeof import('../agent-system')>(), 'agent-system');
+});
+vi.mock('./dispatcher-channel', async (importOriginal) => {
+  const { throwingExports } = await import('../../../../test/throwing-module');
+  return throwingExports(await importOriginal<typeof import('./dispatcher-channel')>(), 'dispatcher-channel');
+});
 
 import * as agentSystem from '../agent-system';
 import * as channel from './dispatcher-channel';
@@ -105,11 +111,15 @@ describe('Try it out', () => {
   });
 
   it('contacts no agent: nothing is started, woken or messaged, and the real runner is never used', async () => {
-    await tryDispatcherPersonality(req, { run: async () => ({ ok: true, text: 'ok' }), resolve: async () => MODELS });
-    expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
-    expect(agentSystem.wakeAgent).not.toHaveBeenCalled();
-    expect(channel.deliverToDispatcher).not.toHaveBeenCalled();
-    expect(channel.wakeAndDeliver).not.toHaveBeenCalled();
+    const result = await tryDispatcherPersonality(req, { run: async () => ({ ok: true, text: 'ok' }), resolve: async () => MODELS });
+    expect(result).toEqual({ ok: true, text: 'ok' });
+    const agentSystemFns = Object.values(agentSystem).filter((v): v is (...args: unknown[]) => unknown => typeof v === 'function');
+    const channelFns = Object.values(channel).filter((v): v is (...args: unknown[]) => unknown => typeof v === 'function');
+    expect(agentSystemFns.length).toBeGreaterThan(0);
+    expect(channelFns.length).toBeGreaterThan(0);
+    for (const fn of [...agentSystemFns, ...channelFns]) {
+      expect(fn).not.toHaveBeenCalled();
+    }
     expect(runHeadlessPrompt).not.toHaveBeenCalled();
   });
 
