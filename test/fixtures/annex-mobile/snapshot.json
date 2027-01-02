@@ -359,6 +359,7 @@
         "request": null,
         "state": "unsupported"
       },
+      "artifactPresentations": [],
       "bulletinDigests": {},
       "dispatcher": null,
       "dispatcherPresence": {

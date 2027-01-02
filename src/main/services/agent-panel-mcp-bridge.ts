@@ -1,5 +1,10 @@
 import { agentRegistry } from './agent-registry';
 import { emptyPane, applyPaneRequest, normalizePaneState, type PaneState, type PaneOpen, type PaneCommand, type QueuedPaneCommand } from '../../shared/agent-panel-mcp';
+import {
+  closeArtifactPresentation,
+  notifyAgentAuthChangeForPresentations,
+  notifyPaneArtifactCommand,
+} from './agent-artifact-presentations';
 const states = new Map<string, PaneState>();
 const pending = new Map<string, QueuedPaneCommand[]>();
 let nextSeq = 0;
@@ -8,7 +13,7 @@ let started = false;
 let stopAuth: (() => void) | undefined;
 function startAgentPanelBridge(): void {
  if (started || typeof agentRegistry.onAuthChange !== 'function') return;
- stopAuth = agentRegistry.onAuthChange(agentId => { states.delete(agentId); pending.delete(agentId); });
+ stopAuth = agentRegistry.onAuthChange(agentId => { states.delete(agentId); pending.delete(agentId); notifyAgentAuthChangeForPresentations(agentId); });
  started = true;
 }
 export function resetAgentPanelBridgeForTesting(): void {
@@ -51,6 +56,8 @@ export function commandPane(agentId: string, request: PaneOpen | null): PaneStat
  pending.set(agentId, [...requests, command]);
  states.set(agentId, state);
  for (const listener of listeners) listener({ agentId, state });
+ if (request === null) closeArtifactPresentation(agentId);
+ else if (request.surface === 'artifacts') notifyPaneArtifactCommand(agentId, request, state);
  return state;
 }
 export function onPaneCommand(listener: (command: PaneCommand) => void): () => void {

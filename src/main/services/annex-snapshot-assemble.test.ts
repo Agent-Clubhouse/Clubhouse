@@ -46,6 +46,7 @@ const mocks = vi.hoisted(() => ({
   grantSnapshotForPeer: vi.fn(),
   buildMobileHelperRequests: vi.fn(),
   listAllManifests: vi.fn(),
+  listArtifactPresentations: vi.fn(),
 }));
 
 vi.mock('../util/windows-pty', () => ({ detectWindowsPty: mocks.detectWindowsPty }));
@@ -118,6 +119,7 @@ vi.mock('./mobile-grant-requests', () => ({
 }));
 vi.mock('./mobile-helper-requests', () => ({ buildMobileHelperRequests: mocks.buildMobileHelperRequests }));
 vi.mock('./plugin-manifest-registry', () => ({ listAllManifests: mocks.listAllManifests }));
+vi.mock('./agent-artifact-presentations', () => ({ listArtifactPresentations: mocks.listArtifactPresentations }));
 vi.mock('./remote-agent-event-feed', () => ({ REMOTE_AGENT_OBSERVATION_VERSION: 7 }));
 
 import {
@@ -227,6 +229,7 @@ describe('annex-snapshot-assemble', () => {
     );
     mocks.buildMobileHelperRequests.mockReturnValue([]);
     mocks.listAllManifests.mockReturnValue([]);
+    mocks.listArtifactPresentations.mockReturnValue([]);
   });
 
   afterEach(() => {
@@ -371,6 +374,23 @@ describe('annex-snapshot-assemble', () => {
       });
       const fallback = assembleSnapshot(makeSources({ groupProjects: [gp1] }));
       expect(fallback.payload.groupProjectMembers).toEqual({});
+    });
+
+    it('includes active artifactPresentations in the assembled snapshot payload', () => {
+      const presentations = [{
+        agentId: 'a1',
+        projectId: 'p1',
+        presentationId: 'pres-1',
+        artifactId: 'art-1',
+        ownerAgentId: 'a1',
+        ownerProjectId: 'p1',
+        version: 1,
+        title: 'Summary',
+        presentedAt: 1700000000000,
+      }];
+      mocks.listArtifactPresentations.mockReturnValue(presentations);
+      const built = assembleSnapshot(makeSources());
+      expect(built.payload.artifactPresentations).toEqual(presentations);
     });
   });
 

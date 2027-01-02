@@ -1,6 +1,6 @@
 /** What a phone can do here, and catching it up after its connection dropped. */
 import { WebSocket } from 'ws';
-import { AGENT_ARTIFACT_CAPS } from '../../shared/agent-artifact-types';
+import { AGENT_ARTIFACT_CAPS, AGENT_ARTIFACT_PRESENTED_EVENT } from '../../shared/agent-artifact-types';
 import { MOBILE_PROJECT_FILES_CAPABILITY } from '../../shared/annex-files';
 import { APP_UPDATE_CHANGED_EVENT, APP_UPDATE_IDLE_WAIT_MS } from '../../shared/app-update';
 import { APPROVAL_FEATURES } from '../../shared/approval-features';
@@ -236,6 +236,11 @@ function mobileCapabilities(mobilePrincipal: string | undefined) {
       commentReplyPath: '/api/v1/mobile/agent-artifacts/{artifactId}/comments/{threadId}/replies',
       mentionTargetsPath: '/api/v1/mobile/agent-artifacts/mention-targets',
       wsEvent: 'agent-artifact:changed',
+      presentation: {
+        version: 1,
+        snapshotField: 'artifactPresentations',
+        event: AGENT_ARTIFACT_PRESENTED_EVENT,
+      },
       caps: { snapshotBytes, files, pathBytes, keyBytes, valueBytes, envelopeBytes, storeBytes, keys },
     },
     receivedArtifacts: { version: 1, enabled: receivedArtifactPreviewsEnabled(), listPath: RECEIVED_ARTIFACT_PREVIEW_ROUTES.list,

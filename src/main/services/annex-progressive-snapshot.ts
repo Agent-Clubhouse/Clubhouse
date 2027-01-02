@@ -132,7 +132,7 @@ export function buildTier1(source: SnapshotPayload, { snapshotId, epoch, lastSeq
       agentsMeta: metaFor(source, [...rowsOf(activeAgents), ...rowsOf(quickAgents), ...(dispatcherAgent ? [dispatcherAgent] : [])]),
       agentCounts: { totalCount, activeCount: activeIds.size, sleepingCount: totalCount - activeIds.size },
       ...present(source, ['projectState', 'idleDays', 'pendingPermissions', 'helperRequests', 'grantRequests', 'dispatcher', 'dispatcherPresence',
-        'sessionPaused', 'appUpdate', 'helperRoutingRevision']),
+        'sessionPaused', 'appUpdate', 'helperRoutingRevision', 'artifactPresentations']),
       ...(iconRefs !== undefined && { iconRefs }),
       tier2Hashes,
     },

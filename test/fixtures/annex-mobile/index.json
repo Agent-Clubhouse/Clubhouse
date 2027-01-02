@@ -36,6 +36,7 @@
     "command-too-large.json",
     "commands/_common.json",
     "commands/_fields.json",
+    "commands/agent.artifactPresentation.dismiss.json",
     "commands/agent.create.json",
     "commands/agent.providerChange.json",
     "commands/agent.providerPreview.json",

@@ -76,6 +76,24 @@ describe('tiers', () => {
     const { payload } = buildTier1({ ...source, finishedQuickAgents: undefined }, { ...options, boards: undefined });
     expect(payload.tier2Hashes).toMatchObject({ groupProjects: '', bulletins: '', finishedQuickAgents: '' });
   });
+
+  it('includes artifactPresentations in Tier 1 and omits them from Tier 2', () => {
+    const presentations = [{
+      agentId: 'running',
+      projectId: 'p1',
+      presentationId: 'pres-1',
+      artifactId: 'art-1',
+      ownerAgentId: 'running',
+      ownerProjectId: 'p1',
+      version: 2,
+      title: 'Status',
+      presentedAt: 1700000000000,
+    }];
+    const { payload, activeIds } = buildTier1({ ...source, artifactPresentations: presentations }, options);
+    expect(payload.artifactPresentations).toEqual(presentations);
+    const tier2 = buildTier2({ ...source, artifactPresentations: presentations }, { snapshotId: 'snap', lastSeq: 7, activeIds });
+    expect(tier2).not.toHaveProperty('artifactPresentations');
+  });
 });
 
 describe('project changes', () => {

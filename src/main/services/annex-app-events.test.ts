@@ -38,6 +38,8 @@ const mocks = vi.hoisted(() => {
     dispatcher: [] as Array<{ fn: (state: Record<string, unknown>) => void; unsub: ReturnType<typeof vi.fn> }>,
     dispatcherPresence: [] as Array<{ fn: () => void; unsub: ReturnType<typeof vi.fn> }>,
     groupRegistry: [] as Array<{ fn: () => void; unsub: ReturnType<typeof vi.fn> }>,
+    artifactChange: [] as Array<{ fn: (payload: Record<string, unknown>) => void; unsub: ReturnType<typeof vi.fn> }>,
+    artifactPresentation: [] as Array<{ fn: (event: Record<string, unknown>) => void; unsub: ReturnType<typeof vi.fn> }>,
   };
 
   function register<T extends Listener>(bucket: Array<{ fn: T; unsub: ReturnType<typeof vi.fn> }>) {
@@ -77,6 +79,7 @@ const mocks = vi.hoisted(() => {
     broadcastAndBuffer: vi.fn(),
     broadcastWs: vi.fn(),
     hasObservationAudience: vi.fn(() => true),
+    pairedAudience: vi.fn(() => new Map<unknown, () => boolean>()),
     sendGroupChange: vi.fn(),
     sendImportsChanged: vi.fn(),
     sendRosterChange: vi.fn(async () => {}),
@@ -144,11 +147,27 @@ const mocks = vi.hoisted(() => {
     onDispatcherChanged: vi.fn(),
     onDispatcherPresenceChanged: vi.fn(),
     onGroupRegistryChanged: vi.fn(),
+    onAgentArtifactChange: vi.fn(),
+    onArtifactPresentationChange: vi.fn(),
+    closeArtifactPresentationsForArtifact: vi.fn(),
+    closeArtifactPresentationsForDispatcher: vi.fn(),
+    handleAgentAuthChangeForPresentations: vi.fn(),
+    revalidateDispatcherArtifactPresentations: vi.fn(),
   };
 });
 
 vi.mock('../telemetry/chat-trace-context', () => ({ chatEventTraceparent: mocks.chatEventTraceparent }));
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: mocks.onWindowBroadcast }));
+vi.mock('./agent-artifact/change-signal', () => ({ onAgentArtifactChange: mocks.onAgentArtifactChange }));
+vi.mock('./agent-artifact-presentations', () => ({
+  closeArtifactPresentationsForArtifact: mocks.closeArtifactPresentationsForArtifact,
+  closeArtifactPresentationsForDispatcher: mocks.closeArtifactPresentationsForDispatcher,
+  onArtifactPresentationChange: mocks.onArtifactPresentationChange,
+}));
+vi.mock('./agent-artifact-presentation-resolver', () => ({
+  handleAgentAuthChangeForPresentations: mocks.handleAgentAuthChangeForPresentations,
+  revalidateDispatcherArtifactPresentations: mocks.revalidateDispatcherArtifactPresentations,
+}));
 vi.mock('./agent-registry', () => ({ agentRegistry: { onAuthChange: mocks.onAuthChange } }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: mocks.getAgentRuntime, onChatEvent: mocks.onChatEvent }));
 vi.mock('./annex-agent-lookup', () => ({ findProjectById: mocks.findProjectById }));
@@ -181,6 +200,7 @@ vi.mock('./annex-live-frames', () => ({
   broadcastAndBuffer: mocks.broadcastAndBuffer,
   broadcastWs: mocks.broadcastWs,
   hasObservationAudience: mocks.hasObservationAudience,
+  pairedAudience: mocks.pairedAudience,
   sendGroupChange: mocks.sendGroupChange,
   sendImportsChanged: mocks.sendImportsChanged,
   sendRosterChange: mocks.sendRosterChange,
@@ -315,6 +335,8 @@ function bindSubscribers() {
   mocks.onDispatcherChanged.mockImplementation(mocks.register(mocks.subs.dispatcher));
   mocks.onDispatcherPresenceChanged.mockImplementation(mocks.register(mocks.subs.dispatcherPresence));
   mocks.onGroupRegistryChanged.mockImplementation(mocks.register(mocks.subs.groupRegistry));
+  mocks.onAgentArtifactChange.mockImplementation(mocks.register(mocks.subs.artifactChange));
+  mocks.onArtifactPresentationChange.mockImplementation(mocks.register(mocks.subs.artifactPresentation));
 }
 
 function resetState() {
@@ -1009,6 +1031,45 @@ describe('annex-app-events', () => {
       expect(mocks.observePtyAgent).toHaveBeenCalledWith('a-1');
       expect(mocks.pushAgentObservation).toHaveBeenCalledWith('a-1');
       expect(mocks.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
+    });
+
+    it('forwards artifact presentations with pairedAudience and cleans up on delete/clear, auth change, and Dispatcher off', () => {
+      const audience = new Map<unknown, () => boolean>();
+      mocks.pairedAudience.mockReturnValue(audience);
+      forwardAppEvents();
+
+      const presented = {
+        action: 'presented',
+        agentId: 'a-1',
+        projectId: 'p-1',
+        presentationId: 'pres-1',
+        artifactId: 'art-1',
+        ownerAgentId: 'a-1',
+        ownerProjectId: 'p-1',
+        version: 1,
+        title: 'Status',
+        presentedAt: 1700000000000,
+      };
+      mocks.subs.artifactPresentation[0].fn(presented);
+      expect(mocks.broadcastAndBuffer).toHaveBeenCalledWith('agent-artifact:presented', presented, undefined, audience);
+
+      // Artifact delete and clear close matching presentations; publish/data do not
+      mocks.subs.artifactChange[0].fn({ action: 'published', artifactId: 'art-1' });
+      expect(mocks.closeArtifactPresentationsForArtifact).not.toHaveBeenCalled();
+      mocks.subs.artifactChange[0].fn({ action: 'deleted', artifactId: 'art-1' });
+      expect(mocks.closeArtifactPresentationsForArtifact).toHaveBeenCalledWith('art-1');
+      mocks.subs.artifactChange[0].fn({ action: 'cleared', artifactId: 'art-2' });
+      expect(mocks.closeArtifactPresentationsForArtifact).toHaveBeenCalledWith('art-2');
+
+      // Auth change triggers presentation cleanup
+      mocks.subs.authChange[0].fn('a-1');
+      expect(mocks.handleAgentAuthChangeForPresentations).toHaveBeenCalledWith('a-1');
+
+      // Dispatcher toggled off closes Dispatcher presentations; toggled on revalidates
+      mocks.subs.dispatcher[0].fn({ enabled: false, chatAgentId: 'disp-1' });
+      expect(mocks.closeArtifactPresentationsForDispatcher).toHaveBeenCalledWith('disp-1');
+      mocks.subs.dispatcher[0].fn({ enabled: true, chatAgentId: 'disp-1' });
+      expect(mocks.revalidateDispatcherArtifactPresentations).toHaveBeenCalled();
     });
   });
 

@@ -10,6 +10,7 @@ import { needsMobileSettingsReview, type AnnexAgentUpdate, type MobileCommand } 
 import type { DurableAgentConfig, Project } from '../../shared/types';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import * as agentConfig from './agent-config';
+import { dismissArtifactPresentation, getArtifactPresentation } from './agent-artifact-presentations';
 import { previewAgentProvider, changeAgentProvider, persistGuidedSessionCapture } from './agent-provider-control';
 import { getAgentRuntime } from './agent-runtime';
 import { isRevertRunning } from './agent-runtime/checkpoint-tracker';
@@ -148,6 +149,21 @@ export function createPhoneCommands({
     return { projectId: project.id, finishedQuickAgents: finishedQuickAgentList(project.id) };
   }
 
+  /** Dismisses an active agent-issued artifact presentation across all connected phones. */
+  async function dismissArtifactPresentationFromPhone(
+    command: Extract<MobileCommand, { type: 'agent.artifactPresentation.dismiss' }>,
+    assertAuthorized: () => void,
+  ): Promise<{ agentId: string; presentationId: string; dismissed: boolean }> {
+    const info = await findMobileAgent(command.agentId);
+    const isKnownAgent = (!!info && !isDisposedAgent(info.config)) || trackedQuickAgents.has(command.agentId);
+    assertAuthorized();
+    if (!isKnownAgent && !getArtifactPresentation(command.agentId)) {
+      throw new MobileControlError('agent_not_found', 404);
+    }
+    const dismissed = dismissArtifactPresentation(command.agentId, command.presentationId);
+    return { agentId: command.agentId, presentationId: command.presentationId, dismissed };
+  }
+
   /** Moves an agent to another CLI, or says what that would change. */
   async function changeProviderFromPhone(command: Extract<MobileCommand, { type: 'agent.providerPreview' | 'agent.providerChange' }>, principal: string, assertAuthorized: () => void): Promise<unknown> {
     const durable = await findMobileAgent(command.agentId);
@@ -213,6 +229,7 @@ export function createPhoneCommands({
       throw new MobileControlError('dispatcher_locked', 409, 'rejected', 'The Dispatcher is in no project.');
     }
     if ('agentId' in command) assertDispatcherCommand(command.type, command.agentId);
+    if (command.type === 'agent.artifactPresentation.dismiss') return dismissArtifactPresentationFromPhone(command, assertAuthorized);
     if ('sessionId' in command) {
       const info = await findMobileAgent(command.agentId);
       if ((!info || isDisposedAgent(info.config)) && !trackedQuickAgents.has(command.agentId)) throw new MobileControlError('agent_not_found', 404);
