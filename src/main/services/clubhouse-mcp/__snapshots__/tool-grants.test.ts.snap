@@ -1,0 +1,230 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`tool grant declarations (#2967) > pins list-time getScopedToolList schema edits for remote agent wires and non-Dispatcher callers (#4439) 1`] = `
+"# remote ordinary agent wire
+agent send_message | +[hold_if_sleeping:boolean] | -[]
+agent wake_agent | +[approval_request_ids:array,wake_call_id:string] | -[]
+# non-Dispatcher global tools
+global list_handoffs | +[] | -[machine]
+global set_agent_context_window | +[] | -[idempotency_key,machine]
+global update_agent | +[] | -[idempotency_key,machine]
+global update_project | +[] | -[idempotency_key,machine]"
+`;
+
+exports[`tool grant declarations (#2967) > the full catalog: every tool, group, declaration, preGrantRefusal and input schema (#4439) 1`] = `
+"agent change_provider | dispatcher | agent.configure on bound | - | required=[expectedState,provider] | props=bootstrap:boolean,contractVersion:number,effort:string|null,expectedState:string,handoffId:string,model:string|null,provider:string,reason:string,requireHandoff:boolean,resetsAt:string,withoutContext:boolean
+agent check_connectivity | - | agent.read on bound | - | required=[] | props=
+agent clear_agent | - | agent.reset on bound | - | required=[] | props=
+agent compact_agent | - | agent.reset on bound | - | required=[] | props=
+agent get_status | - | agent.read on bound | - | required=[] | props=
+agent hand_off_request | dispatcher | agent.message on bound | - | required=[request,request_id] | props=caused_by:string,new_intent_id:string,request:string,request_id:string,retry_of:string
+agent preview_provider | dispatcher | agent.configure on bound | - | required=[provider] | props=contractVersion:number,effort:string|null,handoffId:string,model:string|null,provider:string,requireHandoff:boolean,withoutContext:boolean
+agent read_output | - | agent.read on bound | - | required=[] | props=lines:number
+agent send_file | - | agent.message on bound | - | required=[content] | props=caused_by:string,content:string,filename:string,idempotency_key:string,task_id:string
+agent send_message | - | agent.message on bound | - | required=[message] | props=caused_by:string,force_submit:boolean,idempotency_key:string,message:string,task_id:string
+agent sleep_agent | dispatcher | agent.sleep on bound | - | required=[] | props=force:boolean
+agent wake_agent | - | agent.wake on bound; agent.message on bound if message | - | required=[] | props=message:string
+browser click | - | browser.act on bound | - | required=[] | props=ref:string,selector:string
+browser evaluate | - | browser.act on bound | - | required=[expression] | props=expression:string
+browser get_accessibility_tree | - | browser.read on bound | - | required=[] | props=depth:number
+browser get_console | - | browser.read on bound | - | required=[] | props=limit:number
+browser get_page_content | - | browser.read on bound | - | required=[] | props=selector:string
+browser navigate | - | browser.act on bound | - | required=[url] | props=url:string
+browser page_snapshot | - | browser.read on bound | - | required=[] | props=
+browser screenshot | - | browser.read on bound | - | required=[] | props=
+browser scroll | - | browser.act on bound | - | required=[] | props=amount:number,deltaX:number,deltaY:number,direction:string,ref:string,selector:string
+browser type | - | browser.act on bound | - | required=[text] | props=ref:string,selector:string,text:string
+global action_history | actions | action.read on app | - | required=[id] | props=id:string
+global add_group_project_member | groupProjects | group_project.admin on group_project_arg [from{args=[group_project]}] | - | required=[agent,group_project] | props=agent:string,group_project:string
+global add_project | dispatcher | project.add on project_arg [from{args=[path]}] | - | required=[path] | props=displayName:string,dryRun:boolean,machine:string,path:string
+global add_scribe_note | scribe | agent.observe on app | - | required=[text] | props=text:string
+global add_to_group_project | orchestration | connection.manage on agent_arg [from{args=[helper],names=self_and_helpers}] | - | required=[helper] | props=group_project:string,helper:string,project:string
+global answer_group_project_auto_join_offer | groupProjects | group_project.admin on group_project_arg [from{args=[group_project]}] | - | required=[accept,group_project] | props=accept:boolean,group_project:string
+global answer_helper_question | orchestration | agent.message on my_helpers | - | required=[requestId] | props=answer:string,answers:object,escalate:boolean,requestId:string
+global artifact_comment_reply | agentPanel | (empty) | - | required=[artifactId,message,threadId] | props=artifactId:string,message:string,threadId:string
+global artifact_comments_list | agentPanel | (empty) | - | required=[artifactId] | props=artifactId:string,cursor:string,limit:integer,threadId:string
+global artifact_data_get | agentPanel | (empty) | - | required=[artifactId,key] | props=artifactId:string,key:string
+global artifact_data_list | agentPanel | (empty) | - | required=[artifactId] | props=artifactId:string,cursor:string,limit:integer,prefix:string
+global artifact_data_set | agentPanel | (empty) | - | required=[artifactId,key,valueJson] | props=artifactId:string,key:string,valueJson:string
+global artifact_list | agentPanel | (empty) | - | required=[] | props=
+global artifact_show | agentPanel | (empty) | - | required=[path,title] | props=artifactId:string,path:string,title:string
+global call_wire_tool | fixedToolList | (called_tool) | - | required=[target,tool] | props=arguments:object,target:string,tool:string
+global cancel_delivery | agentDelivery | agent.read on self | - | required=[delivery_id] | props=delivery_id:string
+global cancel_handoff | handoffs | agent.read on self | - | required=[id] | props=id:string,reason:string
+global cancel_repository_import | dispatcher | project.add on project_arg [ask=tool, from{args=[destination]}] | - | required=[destination,importId] | props=destination:string,importId:string
+global change_remote_agent_provider | dispatcher | (called_tool) | - | required=[agent,expectedState,machine,provider] | props=agent:string,bootstrap:boolean,contractVersion:number,effort:string|null,expectedState:string,handoffId:string,idempotency_key:string,machine:string,model:string|null,provider:string,reason:string,requireHandoff:boolean,resetsAt:string,withoutContext:boolean
+global check_app_update | dispatcher | app.update on app | - | required=[] | props=computer:string
+global check_handoff | handoffs | agent.read on self | - | required=[] | props=exclude:array,include:object
+global clear_group_project_board | groupProjects | group_project.lead on group_project_arg [from{args=[group_project]}] | - | required=[confirm,group_project] | props=confirm:boolean,group_project:string
+global close_project | dispatcher | project.remove on project_arg [from{args=[projectId]}] | - | required=[projectId] | props=force:boolean,machine:string,projectId:string
+global configure_remote_mcp_server | agentConfiguration | remote_mcp.manage on agent_arg [strict, from{args=[agent],project=project,missing=caller,names=registered}] | - | required=[] | props=agent:string,name:string,project:string,read_only:boolean,scopes:array,server_id:string,url:string,wake:object
+global confirm_group_project_unlinked_members | groupProjects | group_project.admin on group_project_arg [from{args=[group_project]}] | - | required=[confirm_leaving,group_project] | props=confirm_leaving:array,group_project:string
+global connect_agents | connections | connection.manage on agent_arg [remote, from{args=[from,to],names=registered}] | - | required=[from,to] | props=allow:array,allow_back:array,from:string,to:string,twoWay:boolean
+global connect_orchestrators | dispatcher | connection.manage on agent_arg [from{args=[from,to]}] | - | required=[from,to] | props=allow:array,allow_back:array,from:string,to:string,two_way:boolean
+global create_action | actions | action.write on app; agent.watch on app if any-agent source [ask=tool]; group_project.admin on group_project_arg if groupProjectId [strict, membership, from{args=[groupProjectId]}] | - | required=[steps,trigger] | props=enabled:boolean,endsAt:number|string|null,groupProjectId:string,maxRuns:integer|null,name:string,overlap:string,steps:array,trigger:object
+global create_agent_part | dispatcher | library.write on library | - | required=[content,kind,name] | props=content:object,description:string,kind:string,name:string
+global create_group_project | groupProjects | group_project.admin on app | - | required=[name] | props=host:string,members:array,membership:object,name:string,preview_token:string,retry_of:string,scope:object
+global create_managed_agent | dispatcher | agent.create on project_arg [ask=tool, from{args=[project]}]; agent.grant on project_arg if settings or templateId [ask=tool, from{args=[project]}]; connection.bootstrap on created_by_me if connectToDispatcher is true [ask=tool] | - | required=[name,project] | props=blocks:array,color:string,connectToDispatcher:boolean,idempotency_key:string,importId:string,machine:string,managed:boolean,mcps:array,name:string,plugins:array,project:string,settings:object,skills:array,templateId:string
+global delete_action | actions | action.write on action_arg; group_project.admin on action_group_project | - | required=[id] | props=id:string
+global delete_agent | dispatcher | agent.dispose on agent_arg [from{args=[agent],project=project}] | - | required=[agent,project,worktree] | props=agent:string,force:boolean,helpers:string,idempotency_key:string,machine:string,project:string,worktree:string
+global delete_agent_part | dispatcher | library.write on library | - | required=[expectedRevision,id,mode] | props=confirm:string,expectedRevision:number,id:string,mode:string
+global delete_agent_template | dispatcher | template.write on library | - | required=[id] | props=confirm:string,id:string
+global delete_agents | dispatcher | agent.dispose on agent_arg | - | required=[items] | props=items:array
+global delete_group_project | groupProjects | group_project.admin on group_project_arg [from{args=[group_project]}] | - | required=[group_project,token] | props=group_project:string,token:string
+global disconnect_agents | connections | connection.manage on agent_arg [remote, from{args=[from,to],names=registered}] | - | required=[from,to] | props=from:string,to:string,two_way:boolean,twoWay:boolean
+global disconnect_orchestrators | dispatcher | connection.manage on agent_arg | - | required=[from,to] | props=from:string,to:string,two_way:boolean
+global disconnect_remote_mcp_server | agentConfiguration | remote_mcp.manage on agent_arg [strict, from{args=[agent],project=project,missing=caller,names=registered}] | - | required=[server_id] | props=agent:string,project:string,remove:boolean,server_id:string
+global discover_agent_assets | dispatcher | agent.read on agent_arg [from{args=[agent],project=project}]; agent.read on project_arg if source [from{args=[project]}] | - | required=[agent,project] | props=agent:string,includePlugins:boolean,project:string,source:string
+global dismiss_group_project_refusals | groupProjects | group_project.admin on group_project_arg [from{args=[group_project]}] | - | required=[group_project] | props=group_project:string
+global dispose_helper | orchestration | agent.dispose on my_helpers [ask=tool] | - | required=[helper] | props=force:boolean,helper:string
+global exclude_group_project_member | groupProjects | group_project.admin on group_project_arg [from{args=[group_project]}] | - | required=[agent,group_project] | props=agent:string,group_project:string
+global extend_scribe | dispatcher | agent.observe on app | - | required=[addMinutes,scribeId] | props=addMinutes:number,scribeId:string
+global fetch_annex_peer_report | annexPeerFetch | annex.read on app | - | required=[peer_id] | props=debug:boolean,peer_id:string
+global fork_agent_part | dispatcher | library.write on library; agent.grant on agent_arg if agent [from{args=[agent],project=project}] | - | required=[id] | props=agent:string,id:string,name:string,project:string
+global get_agent_activation | dispatcher | agent.read on agent_arg [from{args=[agent],project=project}] | - | required=[agent,project] | props=agent:string,project:string,waitSeconds:number
+global get_agent_part | dispatcher | library.read on library | - | required=[id] | props=id:string
+global get_agent_setup | dispatcher | agent.read on agent_arg [from{args=[agent],project=project}] | - | required=[agent,project] | props=agent:string,project:string
+global get_annex_link_health | - | annex.read on app | - | required=[] | props=peer_id:string
+global get_annex_network_settings | - | settings.app.read on app | - | required=[] | props=
+global get_annex_peer | - | annex.read on app | - | required=[peer_id] | props=peer_id:string
+global get_annex_peer_report_cached | - | annex.read on app | - | required=[peer_id] | props=peer_id:string
+global get_annex_status | - | annex.read on app | - | required=[] | props=
+global get_annex_versions | - | annex.read on app | - | required=[] | props=
+global get_delivery | - | agent.read on self | - | required=[delivery_id] | props=delivery_id:string
+global get_group_project_management | groupProjects | group_project.admin on group_project_arg [from{args=[group_project]}] | - | required=[group_project] | props=group_project:string
+global get_handoff | handoffs | agent.read on self | - | required=[id] | props=id:string
+global get_repository_import | dispatcher | project.read on all_projects | - | required=[importId] | props=importId:string
+global get_telemetry_export | dispatcher,dispatcherChat | settings.app.read on app | - | required=[] | props=
+global get_voice_settings | - | settings.app.read on app | - | required=[] | props=
+global hand_off | orchestration | agent.dispose on my_helpers [ask=tool] | - | required=[helper,how] | props=helper:string,how:string,landingCommit:string,note:string,reviewRounds:number,verdict:string
+global import_agent_asset | dispatcher | agent.read on agent_arg [from{args=[agent],project=project}]; agent.read on project_arg if source [from{args=[project]}]; library.read, library.write on library | - | required=[agent,candidateId,mode,project] | props=agent:string,candidateId:string,confirm:string,includePlugins:boolean,mode:string,name:string,partId:string,project:string,source:string
+global import_repository | dispatcher | project.add on project_arg [ask=tool, from{args=[destination]}] | - | required=[destination,planId] | props=destination:string,planId:string
+global inspect_helper | dispatcher,dispatcherChat | agent.read on agent_arg [from{args=[helper]}] | - | required=[helper] | props=helper:string,lines:number,machine:string
+global join_group_project | connections | connection.manage on agent_arg [strict, from{args=[agent],names=registered}]; connection.manage on group_project_arg [from{args=[project]}] | - | required=[agent,project] | props=agent:string,project:string
+global keep_projects_separate | dispatcher | project.link on project_arg [from{args=[a,b]}] | - | required=[a,b] | props=a:string,b:string
+global leave_group_project | connections | connection.manage on agent_arg [strict, from{args=[agent],names=registered}]; connection.manage on group_project_arg [from{args=[project]}] | - | required=[agent,project] | props=agent:string,project:string
+global link_projects | dispatcher | project.link on project_arg [from{args=[a,b]}] | - | required=[a,b] | props=a:string,b:string
+global list_abilities | dispatcherChat | agent.read on self | - | required=[] | props=
+global list_actions | actions | action.read on app | preGrantRefusal | required=[] | props=machine:string,operationId:string,requestId:string
+global list_agent_mcp_servers | - | agent.read on agent_arg [strict, from{args=[agent],project=project,missing=caller,names=registered}] | - | required=[] | props=agent:string,project:string
+global list_agent_parts | dispatcher,orchestration | library.read on library | - | required=[kind] | props=kind:string,source:string
+global list_agent_templates | dispatcher,orchestration | library.read on library | - | required=[] | props=
+global list_agents | dispatcher,dispatcherChat | agent.read on all_agents | - | required=[] | props=machine:string
+global list_annex_discovered | - | annex.read on app | - | required=[] | props=
+global list_annex_links | - | annex.read on app | - | required=[] | props=
+global list_annex_peers | - | annex.read on app | - | required=[] | props=
+global list_connections | connectionReads | connection.read on agent_arg [remote, from{args=[agent],missing=caller,names=registered}] | - | required=[] | props=agent:string
+global list_devices | - | device.read on app | - | required=[] | props=
+global list_group_projects | dispatcherChat,groupProjects | settings.app.read on app | - | required=[] | props=
+global list_handoffs | handoffs | agent.read on self | - | required=[] | props=direction:string,machine:string,state:string
+global list_helpers | orchestration | agent.read on my_helpers | - | required=[] | props=
+global list_models | orchestration | models.read on app | - | required=[] | props=cli:string,provider:string,refresh:boolean
+global list_orchestrator_controls | dispatcher | agent.read on connected | - | required=[] | props=agent_id:string,audit:number,cursor:string,limit:number
+global list_other_dispatchers | - | agent.read on self | - | required=[] | props=
+global list_pending_approvals | dispatcher | agent.read on app | - | required=[] | props=machine:string
+global list_project_links | dispatcher | project.read on all_projects | - | required=[] | props=
+global list_projects | crossProject,dispatcher,dispatcherChat | project.read on all_projects | preGrantRefusal | required=[] | props=machine:string,operationId:string,requestId:string
+global list_remote_mcp_servers | - | agent.read on agent_arg [strict, from{args=[agent],project=project,missing=caller,names=registered}] | - | required=[] | props=agent:string,project:string
+global list_remote_requests | dispatcher | agent.read on self | - | required=[] | props=
+global list_scribes | dispatcher | agent.observe on app | - | required=[] | props=
+global list_settings | - | agent.read on agent_arg if agent [strict, remote, from{args=[agent],missing=caller,names=registered}]; settings.app.read on app | - | required=[] | props=agent:string,schema_version:number
+global message_parent | - | agent.message on parent | - | required=[] | props=message:string,text:string
+global message_remote_dispatcher | - | agent.message on remote_dispatcher | - | required=[machine,message] | props=caused_by:string,idempotency_key:string,machine:string,message:string,task_id:string
+global notify_user | - | user.notify on app | - | required=[message] | props=message:string,title:string
+global offer_handoff | handoffs | handoff.offer on handoff_peer | - | required=[brief,mode,task,to] | props=brief:string,manifest:object,mode:string,task:string,to:string
+global offer_handoff_to_remote_dispatcher | handoffs | (called_tool) | - | required=[brief,machine,mode,task] | props=brief:string,machine:string,manifest:object,mode:string,task:string
+global open_group_project_directory | dispatcher | settings.app.read on app | - | required=[] | props=
+global pane_close | agentPanel | (empty) | - | required=[] | props=
+global pane_open | agentPanel | (empty) | - | required=[surface] | props=artifactId:string,endLine:integer,path:string,scope:string,startLine:integer,surface:string,url:string,version:integer
+global pane_state | agentPanel | (empty) | - | required=[] | props=
+global prepare_handoff | handoffs | agent.read on self | - | required=[mode] | props=exclude:array,include:object,mode:string
+global preview_agent_setup | dispatcher | agent.read on agent_arg [from{args=[agent],project=project}] | - | required=[agent,project] | props=agent:string,project:string
+global preview_close_project | dispatcher | project.read on project_arg [from{args=[projectId]}] | - | required=[projectId] | props=machine:string,projectId:string
+global preview_delete_group_project | groupProjects | group_project.admin on group_project_arg [from{args=[group_project]}] | - | required=[group_project] | props=group_project:string
+global preview_group_project_create | groupProjects | group_project.admin on app | - | required=[] | props=host:string,membership:object,name:string,scope:object
+global preview_group_project_retention | groupProjects | group_project.lead on group_project_arg [from{args=[group_project]}] | - | required=[group_project,max_per_topic,max_total] | props=group_project:string,max_per_topic:number,max_total:number
+global preview_group_project_scope | groupProjects | group_project.admin on group_project_arg [from{args=[group_project]}] | - | required=[group_project,scope] | props=group_project:string,scope:object
+global preview_remote_agent_provider | dispatcher | (called_tool) | - | required=[agent,machine,provider] | props=agent:string,contractVersion:number,effort:string|null,handoffId:string,idempotency_key:string,machine:string,model:string|null,provider:string,requireHandoff:boolean,withoutContext:boolean
+global preview_repository_import | dispatcher | project.add on project_arg [ask=tool, from{args=[destination]}] | - | required=[destination,url] | props=branch:string,destination:string,url:string
+global probe_capacity | - | device.read on app | - | required=[] | props=machine:string
+global push_agent_template | dispatcher | template.write on library [ask=tool]; template.push, agent.configure on agent_arg [ask=tool] | - | required=[blocks,id,mcps,skills] | props=agents:array,blocks:array,confirm:string,id:string,mcps:array,settings:object,skills:array
+global read_agent_config | - | agent.read on agent_arg [strict, remote, from{args=[agent],project=project,names=registered}] | - | required=[agent] | props=agent:string,project:string
+global read_helper_auto_rules | - | settings.app.read on app | - | required=[] | props=
+global read_helper_presets | - | settings.app.read on app | - | required=[] | props=
+global read_memory | dispatcher,dispatcherChat | agent.read on self | - | required=[] | props=page:string
+global read_move_transcript | agentMoveHandoff | agent.read on self | - | required=[] | props=beforeSeq:integer,limit:integer,sessionId:string
+global read_provider_usage | dispatcher,dispatcherChat | settings.app.read on app | - | required=[] | props=days:number,insights:object,machine:string
+global read_settings | - | agent.read on agent_arg [strict, remote, from{args=[agent_ids],project=project,missing=caller,all=all_agents}]; project.read on project_arg [from{args=[project],missing=caller,all=all_projects}]; settings.app.read on app | - | required=[select] | props=agent_ids:array,all_agents:boolean,all_projects:boolean,cursor:string,detail:boolean,limit:number,project:string,schema_version:number,select:array
+global reconnect_device | - | device.manage on app | - | required=[id] | props=id:string
+global remove_device | - | device.manage on app | - | required=[id] | props=id:string
+global remove_from_group_project | orchestration | connection.manage on agent_arg [from{args=[helper],names=self_and_helpers}] | - | required=[helper] | props=group_project:string,helper:string,project:string
+global rename_device | - | device.manage on app | - | required=[id,name] | props=id:string,name:string
+global report_remote_request | dispatcher | agent.message on self | - | required=[id,message,outcome] | props=id:string,message:string,outcome:string
+global request_app_update | dispatcher | app.update on app [ask=tool] | - | required=[] | props=computer:string
+global request_grant | - | grant.request, grant.self.write on self [ask=tool] | - | required=[action,reason,target] | props=action:string,action_id:string,group_project_id:string,mode:string,reason:string,target:string
+global respond_to_handoff | handoffs | handoff.accept on handoff_peer | - | required=[accept,id] | props=accept:boolean,id:string,reason:string,target_agent:string,target_project:string
+global restart_agent | dispatcher | agent.restart on agent_arg [from{args=[agent],project=project}]; agent.sleep on agent_arg if now is true [from{args=[agent],project=project}] | - | required=[agent,project] | props=agent:string,fresh:boolean,idempotency_key:string,machine:string,now:boolean,project:string
+global restart_dispatcher | dispatcher | dispatcher.restart on app | - | required=[] | props=reason:string
+global run_action | actions | action.run on action_arg; group_project.admin on action_group_project | preGrantRefusal | required=[id] | props=dryRun:boolean,id:string
+global save_agent_template | dispatcher | template.write on library [ask=tool] | - | required=[] | props=blocks:array,description:string,id:string,mcps:array,name:string,plugins:array,settings:object,skills:array
+global search_memory | dispatcher,dispatcherChat | agent.read on self | - | required=[query] | props=limit:number,query:string,scope:string
+global send_file_to_computer | - | handoff.send_file on app | - | required=[machine,path] | props=machine:string,path:string
+global send_file_to_remote_dispatcher | - | agent.message on remote_dispatcher | - | required=[content,machine] | props=caused_by:string,content:string,filename:string,idempotency_key:string,machine:string,task_id:string
+global set_agent_context_window | agentConfiguration | agent.configure on agent_arg [strict, from{args=[agent],project=project,names=registered}] | - | required=[agent] | props=agent:string,context_window:string|null,idempotency_key:string,machine:string,project:string
+global set_agent_setup | dispatcher | agent.grant, agent.configure on agent_arg [ask=tool] | - | required=[agent,blocks,mcps,project,skills] | props=agent:string,blocks:array,idempotency_key:string,machine:string,mcps:array,plugins:array,project:string,skills:array
+global set_connection_tools | connections | connection.manage on agent_arg [remote, from{args=[from,to],names=registered}] | - | required=[allow,from,to] | props=allow:array,allow_back:array,from:string,to:string,two_way:boolean,twoWay:boolean
+global set_group_project_automatic_membership | groupProjects | group_project.admin on group_project_arg [from{args=[group_project]}] | - | required=[group_project,membership] | props=group_project:string,membership:object
+global set_group_project_default_tools | groupProjects | group_project.admin on group_project_arg [from{args=[group_project]}] | - | required=[apply_to_existing,disabled_tools,group_project] | props=apply_to_existing:boolean,disabled_tools:array,enable_tools:array,group_project:string
+global set_group_project_member_settings | groupProjects | group_project.admin on group_project_arg [from{args=[group_project]}] | - | required=[agent,group_project] | props=agent:string,disabled_tools:array,enable_tools:array,group_project:string,instructions:object,replace_across_sources:boolean,revision:string
+global set_group_project_own_grant | groupProjects | group_project.admin on group_project_arg [from{args=[group_project]}] | - | required=[grant,group_project,mode] | props=grant:enum,group_project:string,mode:enum
+global set_group_project_retention | groupProjects | group_project.lead on group_project_arg [from{args=[group_project]}] | - | required=[confirm_trim,expected_seq,group_project,max_per_topic,max_total] | props=confirm_trim:number,expected_seq:number,group_project:string,max_per_topic:number,max_total:number
+global set_group_project_role | groupProjects | group_project.admin on group_project_arg [from{args=[group_project]}] | - | required=[agent,group_project,mode,role] | props=agent:string,group_project:string,mode:enum,role:enum
+global set_group_project_scope | groupProjects | group_project.admin on group_project_arg [from{args=[group_project]}] | - | required=[confirm_leaving,group_project,scope] | props=confirm_leaving:array,group_project:string,scope:object
+global set_group_project_topic_protection | groupProjects | group_project.lead on group_project_arg [from{args=[group_project]}] | - | required=[group_project,protected,topic] | props=group_project:string,protected:boolean,topic:string
+global set_helper_presets | - | settings.app.write on app | - | required=[revision] | props=autoRule:object,cells:array,reset:object,revision:string
+global set_orchestrator_helpers | dispatcher | agent.configure on agent_arg [from{args=[agent_id]}] | - | required=[agent_id] | props=agent_id:string,cross_project_helpers:boolean,max_helpers:number
+global set_theme | - | settings.app.write on app [ask=tool] | - | required=[] | props=pair_id:string,theme_id:string
+global sleep_helper | orchestration | agent.sleep on my_helpers | - | required=[helper] | props=helper:string
+global sleep_remote_agent | dispatcher | (called_tool) | - | required=[agent,machine] | props=agent:string,force:boolean,idempotency_key:string,machine:string
+global start_adding_device | - | device.manage on app | - | required=[] | props=
+global start_helper | orchestration | agent.create on project_arg [ask=tool, from{args=[project],missing=caller}]; agent.grant on project_arg if template or addParts or removeParts or access | - | required=[name,task] | props=access:string,addParts:array,branchFrom:string,cli:string,difficulty:string,effort:string,folder:string,model:string,name:string,persona:string,project:string,provider:string,removeParts:array,task:string,taskProfile:string,template:string
+global start_remote_mcp_sign_in | agentConfiguration | remote_mcp.manage on agent_arg [strict, from{args=[agent],project=project,missing=caller,names=registered}] | - | required=[server_id] | props=agent:string,project:string,server_id:string
+global start_scribe | dispatcher | agent.observe on app; agent.read on agent_arg if agents or remoteAgents [strict, remote, from{args=[agents,remoteAgents],names=registered}]; project.read on project_arg if projects [from{args=[projects]}]; connection.manage on agent_arg if remoteAgents [remote, from{args=[remoteAgents],names=registered}]; agent.create on my_helpers [ask=tool] | - | required=[brief,title] | props=agents:array,brief:string,durationMinutes:number,projects:array,provider:string,remoteAgents:array,stallMinutes:number,title:string,wakeMinutes:number
+global start_work | dispatcherChat | agent.message on self | - | required=[request] | props=request:string,request_id:string
+global stop_scribe | dispatcher | agent.observe on app | - | required=[scribeId] | props=scribeId:string
+global subscribe | actions | action.write on app; agent.watch on app if any-agent source [ask=tool] | - | required=[event] | props=absenceMinutes:number,afterLocalTime:string,branch:string,coalesceSeconds:number,delayMinutes:number,delaySeconds:number,event:string,name:string,note:string,oncePerDay:boolean,source:object,throttle:object
+global switch_agent_to_managed | dispatcher | agent.grant on agent_arg [from{args=[agent],project=project}]; library.write on library | - | required=[agent,project] | props=agent:string,confirm:string,project:string
+global tell_user | dispatcher | user.notify on app | - | required=[message] | props=done:array,from:string,kind:string,message:string,present_artifact_id:string,present_artifact_path:string,present_artifact_version:integer,present_title:string,present_url:string,request_id:string
+global transfer_helper | orchestration | connection.manage on agent_arg [from{args=[helper],names=registered}]; agent.message on agent_arg [from{args=[to],project=project,names=registered}] | - | required=[helper,to] | props=helper:string,note:string,project:string,to:string
+global triage_remote_request | dispatcher | agent.message on self | - | required=[choice,id,reason] | props=choice:string,id:string,reason:string
+global unlink_project | dispatcher | project.link on project_arg [from{args=[project]}] | - | required=[project] | props=project:string
+global update_action | actions | action.write on action_arg; group_project.admin on action_group_project; agent.watch on app if any-agent source [ask=tool] | - | required=[id] | props=enabled:boolean,endsAt:number|string|null,groupProjectId:string,id:string,maxRuns:integer|null,name:string,overlap:string,steps:array,trigger:object
+global update_agent | - | agent.display on agent_arg [ask=tool, from{args=[agent_id],missing=caller}]; agent.configure on agent_arg if isolateMcps [ask=tool, from{args=[agent_id],missing=caller}] | - | required=[] | props=agent_id:string,color:string,emoji:string,idempotency_key:string,image_path:string,isolateMcps:boolean,machine:string,name:string
+global update_agent_part | dispatcher | library.write on library | - | required=[expectedRevision,id] | props=confirm:string,content:object,description:string,expectedDescription:string,expectedName:string,expectedRevision:number,id:string,name:string
+global update_annex_network_settings | - | settings.app.write on app [ask=tool] | - | required=[expected_state,loopback_only,reason] | props=expected_state:string,loopback_only:boolean,reason:string
+global update_group_project | groupProjects | group_project.admin on group_project_arg [from{args=[group_project]}] | - | required=[group_project] | props=description:string,group_project:string,instructions:string,name:string
+global update_my_card | dispatcherConnected | agent.display on self | - | required=[] | props=contact_when:string,owns:string,purpose:string
+global update_project | - | project.display on project_arg [from{args=[project],missing=caller}] | - | required=[] | props=color:string,display_name:string,emoji:string,idempotency_key:string,image_path:string,machine:string,project:string
+global update_scribe | dispatcher | agent.observe on app; agent.read on agent_arg if agents or remoteAgents [strict, remote, from{args=[agents,remoteAgents],names=registered}]; project.read on project_arg if projects [from{args=[projects]}]; connection.manage on agent_arg if remoteAgents [remote, from{args=[remoteAgents],names=registered}] | - | required=[scribeId] | props=agents:array,brief:string,projects:array,remoteAgents:array,scribeId:string,stallMinutes:number,title:string,wakeMinutes:number
+global update_telemetry_export | dispatcher | settings.app.write on app [ask=tool] | - | required=[destination] | props=connection_string:string,destination:string,detail_level:string,enabled:boolean,endpoint:string,headers:array,test_connection:boolean
+global update_voice_settings | - | settings.app.write on app [ask=tool] | - | required=[] | props=azure_endpoint:string,azure_tenant_id:string,enabled:boolean,paired_calls:boolean,provider:string,voice:string
+global voice_call_context | dispatcher | agent.message on self | - | required=[callId,text] | props=callId:string,text:string
+global wake_helper | orchestration | agent.wake on my_helpers; agent.message on my_helpers if message | - | required=[helper] | props=helper:string,message:string
+global write_helper_closeout | agentDelivery | agent.read on agent_arg [from{args=[helper],missing=caller,names=self_and_helpers}] | - | required=[summary] | props=artifacts:array,gotchas:array,helper:string,learnings:array,reviewFeedback:object,summary:string
+global write_memory | dispatcher | memory.write on self | - | required=[page,text] | props=page:string,text:string
+global write_move_handoff | agentMoveHandoff | agent.read on self | - | required=[summary] | props=summary:string
+group-project clear_agent | - | group_project.lead on bound; agent.reset on group_members [remote] | - | required=[target_agent_id] | props=approval_request_ids:array,group_call_id:string,target_agent_id:string
+group-project clear_topic | - | group_project.lead on bound | - | required=[topic] | props=topic:string
+group-project compact_agent | - | group_project.lead on bound; agent.reset on group_members [remote] | - | required=[target_agent_id] | props=approval_request_ids:array,group_call_id:string,target_agent_id:string
+group-project delete_messages | - | group_project.lead on bound | - | required=[message_ids,topic] | props=message_ids:array,topic:string
+group-project get_project_info | - | group_project.read on bound | - | required=[] | props=include_members:boolean
+group-project list_members | - | group_project.read on bound | - | required=[] | props=
+group-project post_bulletin | - | group_project.post on bound | - | required=[body,topic] | props=body:string,topic:string,urgent:boolean
+group-project read_bulletin | - | group_project.read on bound | - | required=[] | props=channels:array,since:string
+group-project read_message | - | group_project.read on bound | - | required=[message_id] | props=message_id:string
+group-project read_topic | - | group_project.read on bound | - | required=[topic] | props=limit:number,since:string,summary:boolean,topic:string
+group-project set_project_info | - | group_project.admin on bound | - | required=[] | props=description:string,instructions:string
+group-project sleep_agent | - | group_project.lead on bound; agent.sleep on group_members [remote] | - | required=[target_agent_id] | props=approval_request_ids:array,force:boolean,group_call_id:string,target_agent_id:string
+group-project subscribe_topic | - | group_project.read on bound | - | required=[] | props=subscribe:boolean,topic:string
+group-project wake_agent | - | group_project.lead on bound; agent.wake on group_members [remote]; agent.message on group_members if message | - | required=[target_agent_id] | props=approval_request_ids:array,group_call_id:string,message:string,resume:boolean,target_agent_id:string"
+`;
