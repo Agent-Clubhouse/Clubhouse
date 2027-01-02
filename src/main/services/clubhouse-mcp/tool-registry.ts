@@ -652,6 +652,28 @@ export function listToolGrants(): RegisteredToolGrant[] {
   return out;
 }
 
+/** One registered tool's input schema and pre-grant refusal flag, for catalog tests (#4439). */
+export interface RegisteredToolDefinition {
+  /** 'global', or the target kind of a template. */
+  kind: 'global' | BindingTargetKind;
+  /** The global tool's name, or the template's name suffix. */
+  name: string;
+  /** The tool's declared JSON input schema. */
+  inputSchema: McpToolDefinition['inputSchema'];
+  /** Whether a global tool declares a synchronous `preGrantRefusal` hook. */
+  preGrantRefusal: boolean;
+}
+
+/** For testing: every registered tool's input schema and pre-grant refusal flag, templates first by target kind. */
+export function listToolDefinitionsForTesting(): RegisteredToolDefinition[] {
+  const out: RegisteredToolDefinition[] = [];
+  for (const [kind, templates] of toolTemplates) {
+    for (const t of templates) out.push({ kind, name: t.nameSuffix, inputSchema: t.definition.inputSchema, preGrantRefusal: false });
+  }
+  for (const [name, tool] of globalTools) out.push({ kind: 'global', name, inputSchema: tool.definition.inputSchema, preGrantRefusal: tool.preGrantRefusal !== undefined });
+  return out;
+}
+
 /** Read-only help for the permissions page, derived from the declarations used at runtime. */
 export function grantToolMap(): GrantToolMap {
   const tools: GrantToolMap = {};

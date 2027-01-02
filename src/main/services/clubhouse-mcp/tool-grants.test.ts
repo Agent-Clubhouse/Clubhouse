@@ -6,11 +6,15 @@ vi.mock('../plugin-manifest-registry', () => ({
 
 import { GRANT_ACTIONS } from '../../../shared/agent-grants';
 import { getAttributeSpec } from '../../../shared/telemetry/attributes';
-import { buildToolName, dispatcherToolActions, grantToolMap, listToolGrants, registerToolTemplate, _resetForTesting } from './tool-registry';
+import { agentRegistry } from '../agent-registry';
+import { FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS } from '../dispatcher-federation-policy';
+import { buildToolName, dispatcherToolActions, getScopedToolList, grantToolMap, listToolDefinitionsForTesting, listToolGrants, registerToolTemplate, setHandoffParticipantCheck, _resetForTesting, type ToolGroups } from './tool-registry';
 import { bindingManager } from './binding-manager';
+import { _resetMcpCallGateForTesting, setMcpCaller } from './mcp-call-gate';
+import { _resetOrchestrationGateForTesting, setOrchestrationEnabled } from './orchestration-gate';
 import { defaultGrants } from '../../../shared/default-grants';
 import { registerClubhouseMcpTools } from './tools/register-all';
-import { isToolGrantPassThrough, toolGrantDeclarations, TOOL_GRANT_TARGETS, type ToolGrant } from './tool-grants';
+import { isToolGrantPassThrough, toolGrantDeclarations, TOOL_GRANT_TARGETS, type ToolGrant, type ToolGrantDeclaration } from './tool-grants';
 
 /**
  * One line per grant, for the declaration table:
@@ -23,6 +27,91 @@ function describeToolGrant(grant: ToolGrant | undefined): string {
     .map((d) => `${d.actions.join(', ')} on ${d.target}${d.ifArgs ? ` if ${d.ifArgs.join(' or ')}` : ''}${d.ifTrue ? ` if ${d.ifTrue.join(' or ')} is true` : ''}${d.ifAnyAgentSource ? ' if any-agent source' : ''}`)
     .join('; ');
 }
+
+/**
+ * Full declaration formatting for the catalog snapshot (#4439): includes every
+ * authorization-relevant field on ToolGrantDeclaration.
+ */
+function describeFullDeclaration(d: ToolGrantDeclaration): string {
+  const head = `${d.actions.join(', ')} on ${d.target}`
+    + `${d.ifArgs ? ` if ${d.ifArgs.join(' or ')}` : ''}`
+    + `${d.ifTrue ? ` if ${d.ifTrue.join(' or ')} is true` : ''}`
+    + `${d.ifAnyAgentSource ? ' if any-agent source' : ''}`;
+  const flags: string[] = [];
+  if (d.askHandledByTool) flags.push('ask=tool');
+  if (d.strictTargets) flags.push('strict');
+  if (d.allowRemote) flags.push('remote');
+  if (d.requiresGroupMembership) flags.push('membership');
+  if (d.from) {
+    const fromParts: string[] = [`args=[${d.from.args.join(',')}]`];
+    if (d.from.project !== undefined) fromParts.push(`project=${d.from.project}`);
+    if (d.from.missing !== undefined) fromParts.push(`missing=${d.from.missing}`);
+    if (d.from.all !== undefined) fromParts.push(`all=${d.from.all}`);
+    if (d.from.names !== undefined) fromParts.push(`names=${d.from.names}`);
+    flags.push(`from{${fromParts.join(',')}}`);
+  }
+  return flags.length > 0 ? `${head} [${flags.join(', ')}]` : head;
+}
+
+function describeFullToolGrant(grant: ToolGrant | undefined): string {
+  if (grant === undefined) return '(none)';
+  if (isToolGrantPassThrough(grant)) return `(${grant})`;
+  const declarations = toolGrantDeclarations(grant);
+  if (declarations.length === 0) return '(empty)';
+  return declarations.map(describeFullDeclaration).join('; ');
+}
+
+function describeToolGroup(group: ToolGroups | undefined): string {
+  if (group === undefined) return '-';
+  return typeof group === 'string' ? group : [...group].sort().join(',');
+}
+
+function describeSchemaPropType(prop: unknown): string {
+  if (!prop || typeof prop !== 'object') return 'unknown';
+  const record = prop as { type?: unknown; enum?: unknown; anyOf?: unknown; oneOf?: unknown };
+  if (typeof record.type === 'string') return record.type;
+  if (Array.isArray(record.type)) return record.type.map(String).join('|');
+  if (Array.isArray(record.anyOf)) return record.anyOf.map(describeSchemaPropType).join('|');
+  if (Array.isArray(record.oneOf)) return record.oneOf.map(describeSchemaPropType).join('|');
+  if (Array.isArray(record.enum)) return 'enum';
+  return 'unknown';
+}
+
+function describeSchemaProps(properties: Record<string, unknown> | undefined): string {
+  return Object.entries(properties ?? {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, schema]) => `${name}:${describeSchemaPropType(schema)}`)
+    .join(',');
+}
+
+/**
+ * Every tool whose grant declaration sets `askHandledByTool: true` (#4439).
+ * Adding `askHandledByTool` disables the registry's Ask first gate and trusts
+ * the handler to ask itself; adding it to a new tool must be an explicit choice.
+ */
+const ASK_HANDLED_BY_TOOL_ALLOWLIST: Readonly<Record<string, string>> = {
+  'global:cancel_repository_import': 'Shares IMPORT_GRANT; cancels only the caller\'s own owned import receipt.',
+  'global:create_action': 'WATCH_ACTIVITY: Ask first cannot authorize unattended watching; rights.ts requires a saved Allow.',
+  'global:create_managed_agent': 'Handler runs its own askFirst, isolation review, and import-link review before creation.',
+  'global:dispose_helper': 'Handler asks with its own approval request under the orchestrator\'s approval setting.',
+  'global:hand_off': 'Records a handoff receipt without prompting; a handed-off helper\'s work is already taken.',
+  'global:import_repository': 'Handler enforces mandatory exact-plan human approval in Needs you via approveImportCall, even with Allow.',
+  'global:preview_repository_import': 'Read-only preview sharing IMPORT_GRANT; no side effect, mandatory review happens on import_repository.',
+  'global:push_agent_template': 'Preview/confirm flow handles per-consumer Needs you review and isolation/execution-policy checks.',
+  'global:request_app_update': 'Handler raises its own Needs you update-restart approval request on the target computer and never applies updates.',
+  'global:request_grant': 'Handler records a permission-change request in Needs you or applies governed self-narrowing.',
+  'global:save_agent_template': 'Handler runs reviewIsolationChange before saving template settings.',
+  'global:set_agent_setup': 'Handler resolves target and runs allowedOrAsked plus commit precondition re-check before saving setup.',
+  'global:set_theme': 'Handler checks the grant and runs askFirst with a pre-write re-check before saving the theme.',
+  'global:start_helper': 'Handler asks with its own approval request under the orchestrator\'s approval setting.',
+  'global:start_scribe': 'Starts a Scribe helper through the helper creation flow with its own approval handling.',
+  'global:subscribe': 'WATCH_ACTIVITY: Ask first cannot authorize unattended watching; rights.ts requires a saved Allow.',
+  'global:update_action': 'WATCH_ACTIVITY: Ask first cannot authorize unattended watching; rights.ts requires a saved Allow.',
+  'global:update_agent': 'Handler runs reviewIsolationChange / updateMcpIsolation before applying display or MCP-isolation changes.',
+  'global:update_annex_network_settings': 'Handler validates expected_state and always runs askFirst with exact arguments before changing loopback exposure.',
+  'global:update_telemetry_export': 'Handler validates plan and always runs askFirst with a host-only preview before applying export changes.',
+  'global:update_voice_settings': 'Handler validates the change and runs askFirst with a pre-write re-check before saving voice settings.',
+};
 
 /** Registers every tool the way the app does at startup (mcp-binding-handlers). */
 function registerAll() {
@@ -381,5 +470,167 @@ describe('tool grant declarations (#2967)', () => {
       write_memory: memory.write on self
       write_move_handoff: agent.read on self"
     `);
+  });
+
+  it('the full catalog: every tool, group, declaration, preGrantRefusal and input schema (#4439)', () => {
+    const grants = registerAll();
+    const defs = listToolDefinitionsForTesting();
+    const defByKey = new Map(defs.map((d) => [`${d.kind}:${d.name}`, d]));
+    expect(defs.length).toBe(grants.length);
+
+    const lines = grants
+      .map((t) => {
+        const def = defByKey.get(`${t.kind}:${t.name}`);
+        expect(def, `missing definition for ${t.kind}:${t.name}`).toBeDefined();
+        const required = [...(def!.inputSchema.required ?? [])].sort().join(',');
+        const props = describeSchemaProps(def!.inputSchema.properties);
+        return [
+          `${t.kind} ${t.name}`,
+          describeToolGroup(t.group),
+          describeFullToolGrant(t.grant),
+          def!.preGrantRefusal ? 'preGrantRefusal' : '-',
+          `required=[${required}]`,
+          `props=${props}`,
+        ].join(' | ');
+      })
+      .sort();
+
+    expect(lines.join('\n')).toMatchSnapshot();
+  });
+
+  it('every askHandledByTool declaration belongs to the documented allow-list (#4439)', () => {
+    const tools = registerAll();
+    const flagged = tools
+      .filter((t) => t.grant !== undefined && toolGrantDeclarations(t.grant).some((d) => d.askHandledByTool === true))
+      .map((t) => `${t.kind}:${t.name}`)
+      .sort();
+
+    expect(flagged).toEqual(Object.keys(ASK_HANDLED_BY_TOOL_ALLOWLIST).sort());
+    for (const [toolKey, reason] of Object.entries(ASK_HANDLED_BY_TOOL_ALLOWLIST)) {
+      expect(reason.trim().length, `empty reason for ${toolKey}`).toBeGreaterThan(0);
+    }
+  });
+
+  it('every argument name in from, ifArgs and ifTrue exists in that tool\'s inputSchema.properties (#4439)', () => {
+    const grants = registerAll();
+    const defs = listToolDefinitionsForTesting();
+    const defByKey = new Map(defs.map((d) => [`${d.kind}:${d.name}`, d]));
+
+    const mismatches: string[] = [];
+    let checkedArgs = 0;
+    for (const tool of grants) {
+      if (tool.grant === undefined || isToolGrantPassThrough(tool.grant)) continue;
+      const def = defByKey.get(`${tool.kind}:${tool.name}`);
+      expect(def, `missing definition for ${tool.kind}:${tool.name}`).toBeDefined();
+      const props = def!.inputSchema.properties ?? {};
+      const seen = new Set<string>();
+      const checkArg = (source: string, argName: string) => {
+        checkedArgs++;
+        if (Object.prototype.hasOwnProperty.call(props, argName)) return;
+        const entry = `${tool.kind}:${tool.name} (${source}:${argName})`;
+        if (!seen.has(entry)) {
+          seen.add(entry);
+          mismatches.push(entry);
+        }
+      };
+
+      for (const d of toolGrantDeclarations(tool.grant)) {
+        for (const arg of d.from?.args ?? []) checkArg('from.args', arg);
+        if (d.from?.project !== undefined) checkArg('from.project', d.from.project);
+        if (d.from?.all !== undefined) checkArg('from.all', d.from.all);
+        for (const arg of d.ifArgs ?? []) checkArg('ifArgs', arg);
+        for (const arg of d.ifTrue ?? []) checkArg('ifTrue', arg);
+      }
+    }
+
+    expect(checkedArgs).toBeGreaterThan(50);
+    expect(mismatches.sort()).toEqual([]);
+  });
+
+  it('pins list-time getScopedToolList schema edits for remote agent wires and non-Dispatcher callers (#4439)', () => {
+    registerAll();
+    const defs = listToolDefinitionsForTesting();
+    const defByKey = new Map(defs.map((d) => [`${d.kind}:${d.name}`, d]));
+    const callerId = 'catalog-schema-variant-caller';
+    const projectPath = '/synthetic/catalog-schema-variant';
+    const remotePeerId = 'remote-peer@00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff';
+
+    bindingManager._resetForTesting();
+    _resetMcpCallGateForTesting();
+    _resetOrchestrationGateForTesting();
+    try {
+      agentRegistry.register(callerId, { projectPath, orchestrator: 'claude-code', runtime: 'chat' });
+      setMcpCaller(callerId, projectPath, null);
+      setOrchestrationEnabled(callerId, true, { crossProject: true });
+      setHandoffParticipantCheck(() => true);
+      bindingManager.bind(callerId, { targetId: remotePeerId, targetKind: 'agent', label: 'Remote Peer' });
+      bindingManager.bind(callerId, { targetId: 'local-peer', targetKind: 'agent', label: 'Local Peer' });
+
+      const listed = getScopedToolList(callerId);
+      const binding = bindingManager.getBindingsForAgent(callerId).find((b) => b.targetId === remotePeerId)!;
+      const localBinding = bindingManager.getBindingsForAgent(callerId).find((b) => b.targetId === 'local-peer')!;
+      const localSend = listed.find((t) => t.name === buildToolName(localBinding, 'send_message'));
+      expect(localSend?.inputSchema.properties).not.toHaveProperty('hold_if_sleeping');
+
+      // 1. Remote ordinary agent wire schema additions vs registered agent templates.
+      const remoteWireDiffs: string[] = [];
+      for (const def of defs.filter((d) => d.kind === 'agent')) {
+        const wireToolName = buildToolName(binding, def.name);
+        const scopedTool = listed.find((t) => t.name === wireToolName);
+        if (!scopedTool) continue;
+        const baseProps = def.inputSchema.properties ?? {};
+        const scopedProps = scopedTool.inputSchema.properties ?? {};
+        const added = Object.entries(scopedProps)
+          .filter(([k]) => !Object.prototype.hasOwnProperty.call(baseProps, k))
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, v]) => `${k}:${describeSchemaPropType(v)}`);
+        const removed = Object.keys(baseProps)
+          .filter((k) => !Object.prototype.hasOwnProperty.call(scopedProps, k))
+          .sort();
+        if (added.length > 0 || removed.length > 0) {
+          remoteWireDiffs.push(`agent ${def.name} | +[${added.join(',')}] | -[${removed.join(',')}]`);
+        }
+      }
+      remoteWireDiffs.sort();
+
+      // 2. Non-Dispatcher caller schema removals on listed global tools (federation tools strip machine & idempotency_key).
+      const federationTools = new Set([...FEDERATION_MANAGEMENT_TOOLS, ...FEDERATION_READ_TOOLS]);
+      const nonDispatcherGlobalDiffs: string[] = [];
+      for (const scopedTool of listed) {
+        const baseDef = defByKey.get(`global:${scopedTool.name}`);
+        if (!baseDef) continue;
+        const baseProps = baseDef.inputSchema.properties ?? {};
+        const scopedProps = scopedTool.inputSchema.properties ?? {};
+        const added = Object.entries(scopedProps)
+          .filter(([k]) => !Object.prototype.hasOwnProperty.call(baseProps, k))
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, v]) => `${k}:${describeSchemaPropType(v)}`);
+        const removed = Object.keys(baseProps)
+          .filter((k) => !Object.prototype.hasOwnProperty.call(scopedProps, k))
+          .sort();
+        if (added.length > 0 || removed.length > 0) {
+          nonDispatcherGlobalDiffs.push(`global ${scopedTool.name} | +[${added.join(',')}] | -[${removed.join(',')}]`);
+        }
+      }
+      nonDispatcherGlobalDiffs.sort();
+
+      // Also verify every federation tool except list_projects declares machine/idempotency_key as expected,
+      // and list_projects keeps its own machine property for non-Dispatcher callers.
+      const listedProjects = listed.find((t) => t.name === 'list_projects');
+      expect(listedProjects?.inputSchema.properties).toHaveProperty('machine');
+      expect(nonDispatcherGlobalDiffs.every((line) => federationTools.has(line.split(' ')[1]))).toBe(true);
+
+      expect([
+        '# remote ordinary agent wire',
+        ...remoteWireDiffs,
+        '# non-Dispatcher global tools',
+        ...nonDispatcherGlobalDiffs,
+      ].join('\n')).toMatchSnapshot();
+    } finally {
+      agentRegistry.untrack(callerId);
+      bindingManager._resetForTesting();
+      _resetMcpCallGateForTesting();
+      _resetOrchestrationGateForTesting();
+    }
   });
 });
