@@ -25,6 +25,7 @@ import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { getShellEnvironment, waitForShellEnvironment } from '../util/shell';
 import { getDurableConfig, initializeDurableProject, updateDurableConfig } from './agent-config';
 import { broadcastAgentExit } from './agent-exit-broadcast';
+import { type HelperGrant, saveHelperGrant } from './helper-granted-level';
 import { announceAwake, assertDispatcherCanStart, capHelperLaunch, prepareMcpBridge, runtimePreference, unverifiedPolicyError } from './agent-launch-checks';
 import { agentSpawnEnv, mcpLaunchArgs, refuseAntigravityMcpCollisions, resolveCommandPrefix, wrapLaunch } from './agent-launch-command';
 import { agentRegistry, type LaunchAccess, readProjectOrchestrator, resolveOrchestrator, untrackAgent } from './agent-registry';
@@ -117,6 +118,8 @@ export class AgentLaunch {
   // Why a requested resume became a new session, for the caller (#4619).
   private freshReason?: FreshStartReason;
   private spawnMode: ReturnType<typeof headlessSettings.getSpawnMode>;
+  /** What to remember of this start once the helper is up (#6894). */
+  private helperGrant?: HelperGrant;
   private readonly chatFacts: ChatStartFacts = { attempts: [] };
   private chatContext: { orchestrator: string; resume: boolean };
   private nativeSubagentsOff: boolean;
@@ -692,7 +695,7 @@ export class AgentLaunch {
     }
     // A helper never starts above its orchestrator's ceiling, whoever wakes it.
     if (this.params.kind === 'durable' && this.durableConfig?.parentAgentId) {
-      const capped = await capHelperLaunch(this.params.projectPath, this.params.agentId, { ...this.durableConfig, parentAgentId: this.durableConfig.parentAgentId }, this.provider.id, launch);
+      const capped = await capHelperLaunch(this.params.projectPath, this.params.agentId, { ...this.durableConfig, parentAgentId: this.durableConfig.parentAgentId }, this.provider.id, launch, access);
       if (capped.freeAgentMode !== launch.freeAgentMode || capped.permissionMode !== launch.permissionMode) {
         // Only ever lower: a level below the cap (Plan) stays.
         access = lowerFiveLevel(access, accessFromLegacy(capped.freeAgentMode, capped.permissionMode));
@@ -700,13 +703,15 @@ export class AgentLaunch {
       }
       // Never above its orchestrator's five-level level, nor what start_helper asked (#3000).
       access = lowerFiveLevel(access, capped.ceilingAccess);
-      const parentPolicy = isAgentRunning(this.durableConfig.parentAgentId) ? agentRegistry.get(this.durableConfig.parentAgentId)?.launchCap : undefined;
+      const parentPolicy = (isAgentRunning(this.durableConfig.parentAgentId) ? agentRegistry.get(this.durableConfig.parentAgentId)?.launchCap : undefined)
+        ?? capped.heldPolicy;
       try {
         this.params = { ...this.params, ...helperExecutionPolicy(this.params, parentPolicy, capped.ceilingAccess) };
         assertExecutionPolicy(this.provider.id, 'chat', this.params);
       } catch (error) {
         throw tagError(error instanceof Error ? error : new Error(String(error)), 'preflight_failed');
       }
+      this.helperGrant = capped.grant && { ...capped.grant, access };
     }
     this.params = { ...this.params, access, freeAgentMode: launch.freeAgentMode, permissionMode: launch.permissionMode };
     this.permissionMode = launch.permissionMode;
@@ -881,6 +886,7 @@ export class AgentLaunch {
     }
     if (chatStart === 'chat') {
       await this.settleMoveWake();
+      await this.rememberHelperGrant();
       await this.settleHelperWake('started');
       this.noteAutoSwitch();
       this.facts.runtime = 'chat';
@@ -1054,6 +1060,7 @@ export class AgentLaunch {
       this.quickRun ? (identity) => this.observeQuickRuntime(() => !!identity && ptyManager.processIdentity(this.params.agentId) === identity) : undefined, this.recoveryAttempt);
     await this.settleMoveWake();
     this.noteAutoSwitch();
+    await this.rememberHelperGrant();
     await this.settleHelperWake('started');
     announceAwake(this.params.agentId);
     this.reportOutcome('terminal', { ...(this.terminalFallback && { terminalFallback: this.terminalFallback }) });
@@ -1077,6 +1084,11 @@ export class AgentLaunch {
         this.inParams.onLaunchAccess?.(launchAccess);
       } catch { /* telemetry-exempt: a launch-access callback never affects the started runtime. */ }
     }
+  }
+
+  /** Once the helper is up: what a running orchestrator started it with, for a wake while it isn't (#6894). */
+  private async rememberHelperGrant(): Promise<void> {
+    if (this.helperGrant) await saveHelperGrant(this.params.agentId, this.helperGrant);
   }
 
   private noteAutoSwitch(): void {

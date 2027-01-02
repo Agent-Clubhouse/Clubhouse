@@ -31,6 +31,10 @@ import { setProducingRuntime } from '../telemetry/__test-utils__/producing-runti
 import type { TelemetryRuntime } from '../telemetry/types';
 import { mcpCallAccess } from './clubhouse-mcp/mcp-call-gate';
 import { launchAccessFor, providerAccessLevel, resolveHelperAccess, type AgentLaunchAccess } from '../../shared/orchestration-policy';
+import { legacyLaunchFor } from '../../shared/agent-access';
+import { codexLevelSettings } from '../../shared/codex-policy-settings';
+import type { DurableAgentConfig } from '../../shared/types';
+import { resetAllSettingsStoresForTests } from './settings-store';
 
 // Mock config-pipeline
 const mockSnapshotFile = vi.fn();
@@ -161,9 +165,14 @@ vi.mock('./orchestrator-settings', () => ({
 // A helper's ceiling: the real ranking against `orchestratorLive` (undefined
 // when the orchestrator isn't running), as resolveHelperLaunchSettings does.
 let orchestratorLive: AgentLaunchAccess | undefined;
+let orchestratorSaved: Record<string, unknown> = {};
+type ResolveOptions = NonNullable<Parameters<typeof import('./orchestration-policy').resolveHelperLaunchSettings>[2]>;
 const mockResolveHelperLaunchSettings = vi.fn(
-  async (_projectPath: string, _orchestratorId: string, options: { helperProvider?: string } = {}) =>
-    resolveHelperAccess(orchestratorLive, 'same', options.helperProvider),
+  async (_projectPath: string, orchestratorId: string, options: ResolveOptions = {}) => {
+    const saved = { id: orchestratorId, ...orchestratorSaved } as unknown as DurableAgentConfig;
+    const counted = options.countsAs ? await options.countsAs(saved, orchestratorLive) : orchestratorLive;
+    return resolveHelperAccess(counted, 'same', options.helperProvider);
+  },
 );
 // A helper's parent, in parentProjectPath when set (#2513), else the helper's project.
 const mockFindParent = vi.fn(
@@ -4882,6 +4891,8 @@ describe('helper launch ceiling on the normal spawn path', () => {
     mockMcpWaitReady.mockResolvedValue(23456);
     mockGetPermissionMode.mockReturnValue('skip-all');
     orchestratorLive = launchAccessFor('auto');
+    orchestratorSaved = {};
+    resetAllSettingsStoresForTests();
   });
 
   afterEach(() => {
@@ -4893,7 +4904,7 @@ describe('helper launch ceiling on the normal spawn path', () => {
   it('a helper woken with no mode gets its Auto orchestrator\'s level, not the project\'s skip-all', async () => {
     mockGetDurableConfig.mockImplementation((async () => helper()) as never);
     await wake();
-    expect(mockResolveHelperLaunchSettings).toHaveBeenCalledWith(projectPath, 'orch-1', { helperProvider: 'claude-code' });
+    expect(mockResolveHelperLaunchSettings).toHaveBeenCalledWith(projectPath, 'orch-1', expect.objectContaining({ helperProvider: 'claude-code' }));
     expect(lastBuild()).toMatchObject({ freeAgentMode: true, permissionMode: 'auto' });
     expect(getAgentLaunchAccess('helper-1')).toMatchObject({ freeAgentMode: true, permissionMode: 'auto' });
   });
@@ -4936,7 +4947,7 @@ describe('helper launch ceiling on the normal spawn path', () => {
     mockGetDurableConfig.mockImplementation((async () => helper({ parentProjectPath: orchestratorProject })) as never);
     await wake();
     expect(mockFindParent).toHaveBeenCalledWith(projectPath, expect.objectContaining({ parentAgentId: 'orch-1', parentProjectPath: orchestratorProject }));
-    expect(mockResolveHelperLaunchSettings).toHaveBeenCalledWith(orchestratorProject, 'orch-1', { helperProvider: 'claude-code' });
+    expect(mockResolveHelperLaunchSettings).toHaveBeenCalledWith(orchestratorProject, 'orch-1', expect.objectContaining({ helperProvider: 'claude-code' }));
     expect(lastBuild()).toMatchObject({ freeAgentMode: true, permissionMode: 'auto' });
     expect(getAgentLaunchAccess('helper-1')).toMatchObject({ freeAgentMode: true, permissionMode: 'auto' });
   });
@@ -4987,7 +4998,7 @@ describe('helper launch ceiling on the normal spawn path', () => {
   it('a Copilot helper under an Auto orchestrator never gets --yolo', async () => {
     mockGetDurableConfig.mockImplementation((async () => helper({ orchestrator: 'copilot-cli' })) as never);
     await wake({ orchestrator: 'copilot-cli' });
-    expect(mockResolveHelperLaunchSettings).toHaveBeenCalledWith(projectPath, 'orch-1', { helperProvider: 'copilot-cli' });
+    expect(mockResolveHelperLaunchSettings).toHaveBeenCalledWith(projectPath, 'orch-1', expect.objectContaining({ helperProvider: 'copilot-cli' }));
     // Any Free Agent Mode adds --yolo on Copilot, and Auto launch settings
     // carry it, so the ranking drops to standard: no --yolo, no --allow-all-tools.
     const launch = lastBuild();
@@ -5245,5 +5256,208 @@ describe('withDispatcherStartModel (#3045, #3191)', () => {
       .toEqual({ ...base, model: 'terra', orchestrator: 'codex-cli', resume: false, sessionId: undefined });
     expect(withDispatcherStartModel({ ...base, orchestrator: 'codex-cli' }, { model: 'terra', orchestrator: 'codex-cli', providerChanged: true }))
       .toEqual({ ...base, model: 'terra', orchestrator: 'codex-cli', resume: false, sessionId: undefined });
+  });
+});
+
+describe('a helper resumes at its own level (#6894)', () => {
+  const projectPath = path.join(path.sep, 'project');
+  const LEVELS = ['plan', 'ask', 'auto_edit', 'auto', 'full_access'] as const;
+  type Level = typeof LEVELS[number];
+  let saved: Record<string, unknown>;
+
+  const running = (level: Level) => ({ ...legacyLaunchFor(level), access: level }) as AgentLaunchAccess;
+  /** What Settings saves for a level. */
+  const settingsRecord = (level: Level) => ({ access: level, freeAgentMode: legacyLaunchFor(level).freeAgentMode });
+  /** The running lead, as the registry holds it: what it hands down beyond its level. */
+  const trackLead = (level: Level, policy: Record<string, string> = {}) => {
+    agentRegistry.register('orch-1', { projectPath, orchestrator: 'codex-cli', runtime: 'chat' });
+    agentRegistry.setLaunchCap('orch-1', { ...legacyLaunchFor(level), access: level, ...policy });
+    orchestratorLive = running(level);
+    orchestratorSaved = settingsRecord(level);
+  };
+  const sleepLead = () => { untrackAgent('orch-1'); orchestratorLive = undefined; };
+
+  /** A wake in chat: what the Codex driver is given, and what it then asks Codex for. */
+  const wake = async (extra: Record<string, unknown> = {}) => {
+    untrackAgent('helper-1');
+    mockTryStartChatAgent.mockClear();
+    await spawnAgent({ agentId: 'helper-1', projectPath, cwd: projectPath, kind: 'durable', orchestrator: 'codex-cli', resume: true, sessionId: 'thread-1', ...extra });
+    const params = mockTryStartChatAgent.mock.calls.at(-1)![0] as unknown as { access: Level; sandbox?: never; approvalPolicy?: never };
+    return { access: params.access, ...codexLevelSettings(params.access, params) };
+  };
+  const own = (level: Level) => ({ access: level, ...codexLevelSettings(level) });
+  const saveHelper = (level: Level, extra: Record<string, unknown> = {}) => {
+    saved = { id: 'helper-1', name: 'helper', parentAgentId: 'orch-1', access: level, freeAgentMode: level === 'auto' || level === 'full_access', ...extra };
+  };
+
+  let realChatStart: ReturnType<typeof mockTryStartChatAgent.getMockImplementation>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    // Every wake here starts in chat, where Codex has every level.
+    realChatStart = mockTryStartChatAgent.getMockImplementation();
+    mockTryStartChatAgent.mockReset();
+    mockTryStartChatAgent.mockResolvedValue('chat');
+    resetAllSettingsStoresForTests();
+    mockMcpWaitReady.mockResolvedValue(23456);
+    mockGetPermissionMode.mockReturnValue('auto');
+    mockGetDurableConfig.mockImplementation((async () => saved) as never);
+    saveHelper('auto');
+    trackLead('auto');
+  });
+
+  afterEach(() => {
+    untrackAgent('helper-1');
+    untrackAgent('orch-1');
+    mockGetDurableConfig.mockReset();
+    mockGetDurableConfig.mockImplementation(() => null);
+    mockTryStartChatAgent.mockImplementation(realChatStart!);
+  });
+
+  it.each(LEVELS)('Given a %s helper, when it is woken while its lead is awake and then asleep, then both starts are at that level', async (level) => {
+    saveHelper(level);
+    trackLead('full_access');
+    expect(await wake()).toEqual(own(level));
+    sleepLead();
+    expect(await wake()).toEqual(own(level));
+    expect(await wake()).toEqual(own(level));
+  });
+
+  it('Given an Auto Codex helper, when it is woken while its lead is asleep, then Codex still never asks', async () => {
+    await wake();
+    sleepLead();
+    expect(await wake()).toMatchObject({ approvalPolicy: 'never', sandbox: 'workspace-write' });
+  });
+
+  it('Given an app restart, when the helper is resumed before its lead, then it keeps its level', async () => {
+    await wake();
+    sleepLead();
+    // What the resume queue sends: the saved level and the project's old permission mode.
+    expect(await wake({ access: 'auto', freeAgentMode: true, permissionMode: 'skip-all' })).toEqual(own('auto'));
+  });
+
+  it('Given a lead raised from the chat menu, when the helper is woken after the lead sleeps, then it has no more than the lead\'s saved level', async () => {
+    saveHelper('full_access');
+    trackLead('ask');
+    agentRegistry.setUserLaunchAccess('orch-1', running('full_access'));
+    orchestratorLive = running('full_access');
+    expect(await wake()).toEqual(own('full_access'));
+    sleepLead();
+    expect(await wake()).toEqual(own('ask'));
+  });
+
+  it('Given a lead lowered to Plan with its overrides cleared, when the helper is woken while it sleeps, then Codex gets Plan\'s sandbox and approval', async () => {
+    const loose = { sandbox: 'danger-full-access', approvalPolicy: 'never' } as const;
+    saveHelper('full_access');
+    trackLead('full_access', loose);
+    orchestratorSaved = { ...settingsRecord('full_access'), ...loose };
+    expect(await wake()).toEqual(own('full_access'));
+    sleepLead();
+    orchestratorSaved = settingsRecord('plan');
+    expect(await wake()).toEqual(own('plan'));
+  });
+
+  it('Given a start asked for below the ceiling, when the lead is asleep, then an override the lead no longer saves is measured against that level', async () => {
+    saveHelper('full_access');
+    trackLead('full_access', { sandbox: 'workspace-write' });
+    await wake();
+    sleepLead();
+    orchestratorSaved = settingsRecord('full_access');
+    expect(await wake({ access: 'plan' })).toEqual(own('plan'));
+  });
+
+  it('Given no running lead ever granted a level, when the lead is asleep, then the helper starts at Ask first', async () => {
+    sleepLead();
+    saveHelper('full_access');
+    expect(await wake()).toEqual(own('ask'));
+    expect(await wake()).toEqual(own('ask'));
+  });
+
+  it('Given the helper was reassigned, when its new lead is asleep, then the old lead\'s grant is not used', async () => {
+    await wake();
+    sleepLead();
+    saved = { ...saved, parentAgentId: 'orch-2' };
+    expect(await wake()).toEqual(own('ask'));
+  });
+
+  it('Given the helper was lowered in Settings, when it is woken while its lead is asleep, then the new level applies', async () => {
+    await wake();
+    sleepLead();
+    saveHelper('plan');
+    expect(await wake()).toEqual(own('plan'));
+  });
+
+  it('Given the helper was raised in Settings, when its lead is asleep, then the raise waits for a running lead', async () => {
+    trackLead('full_access');
+    await wake();
+    sleepLead();
+    saveHelper('full_access');
+    expect(await wake()).toEqual(own('auto'));
+    trackLead('full_access');
+    expect(await wake()).toEqual(own('full_access'));
+  });
+
+  it('Given the sleeping lead was lowered in Settings, when the helper is woken, then it is lowered with it', async () => {
+    await wake();
+    sleepLead();
+    orchestratorSaved = settingsRecord('ask');
+    expect(await wake()).toEqual(own('ask'));
+  });
+
+  it.each([
+    ['helper', () => saveHelper('plan'), () => saveHelper('auto'), 'plan'],
+    ['sleeping lead', () => { orchestratorSaved = settingsRecord('ask'); }, () => { orchestratorSaved = settingsRecord('auto'); }, 'ask'],
+  ] as const)('Given the %s was lowered and then restored, when the lead is still asleep, then the helper comes back to its granted level', async (_who, lower, restore, lowered) => {
+    await wake();
+    sleepLead();
+    lower();
+    expect(await wake()).toEqual(own(lowered));
+    restore();
+    expect(await wake()).toEqual(own('auto'));
+  });
+
+  it('Given the helper moved to another lead and back, when both are asleep, then the old grant is not used again', async () => {
+    trackLead('full_access');
+    saveHelper('full_access');
+    await wake();
+    sleepLead();
+    saved = { ...saved, parentAgentId: 'orch-2' };
+    expect(await wake()).toEqual(own('ask'));
+    saved = { ...saved, parentAgentId: 'orch-1' };
+    expect(await wake()).toEqual(own('ask'));
+  });
+
+  it.each(['failed', 'cancelled'])('Given a start under a lowered lead that %s, when the lead is asleep, then the level of the last good start is kept', async (outcome) => {
+    await wake();
+    trackLead('plan');
+    orchestratorSaved = settingsRecord('auto'); // Lowered for its run only, as from the chat menu.
+    mockTryStartChatAgent.mockResolvedValueOnce(outcome);
+    await wake();
+    sleepLead();
+    expect(await wake()).toEqual(own('auto'));
+  });
+
+  it('Given the running lead was lowered, when the helper is woken, then the lead stays the ceiling, now and after it sleeps', async () => {
+    await wake();
+    trackLead('plan');
+    expect(await wake()).toEqual(own('plan'));
+    sleepLead();
+    expect(await wake()).toEqual(own('plan'));
+  });
+
+  it('Given the helper inherited its lead\'s sandbox, when the lead is asleep, then the sandbox is still applied', async () => {
+    untrackAgent('orch-1');
+    trackLead('auto', { sandbox: 'read-only' });
+    const awake = await wake();
+    expect(awake).toMatchObject({ approvalPolicy: 'never', sandbox: 'read-only' });
+    sleepLead();
+    expect(await wake()).toEqual(awake);
+  });
+
+  it('Given the helper has its own approval policy, when the lead is asleep, then it is applied unchanged', async () => {
+    saveHelper('auto', { approvalPolicy: 'never', sandbox: 'read-only' });
+    const awake = await wake();
+    sleepLead();
+    expect(await wake()).toEqual(awake);
   });
 });

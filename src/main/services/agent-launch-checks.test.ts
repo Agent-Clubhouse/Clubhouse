@@ -15,6 +15,7 @@ import { getSettings, isChatEnabled } from './chat-runtime-settings';
 import { waitReady } from './clubhouse-mcp/bridge-server';
 import { getDispatcherChatPath, getDispatcherPath } from './dispatcher/dispatcher-paths';
 import { dispatcherEnablement } from './dispatcher/dispatcher-settings';
+import { savedLimits } from './helper-granted-level';
 import { findParent } from './helper-index';
 import { logFailure } from './log-failure';
 import { appLog } from './log-service';
@@ -30,6 +31,7 @@ vi.mock('./base-dir', () => ({ getBaseDirPath: () => path.resolve('base') }));
 vi.mock('./chat-runtime-settings', () => ({ getSettings: vi.fn(), isChatEnabled: vi.fn() }));
 vi.mock('./clubhouse-mcp/bridge-server', () => ({ waitReady: vi.fn() }));
 vi.mock('./dispatcher/dispatcher-settings', () => ({ dispatcherEnablement: vi.fn() }));
+vi.mock('./helper-granted-level', () => ({ orchestratorAtGrant: vi.fn(), stoppedOrchestratorLimits: vi.fn(), policyAtLevel: vi.fn(), savedLimits: vi.fn() }));
 vi.mock('./helper-index', () => ({ findParent: vi.fn() }));
 vi.mock('./log-failure', () => ({ logFailure: vi.fn() }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
@@ -115,7 +117,7 @@ describe('helper launch ceiling', () => {
       freeAgentMode: true, permissionMode: 'auto', ceiling: 'auto', ceilingAccess: 'auto',
     });
     expect(findParent).toHaveBeenCalledWith(project, saved);
-    expect(resolveHelperLaunchSettings).toHaveBeenCalledWith(helper.parentProjectPath, parent.id, { helperProvider: 'codex-cli' });
+    expect(resolveHelperLaunchSettings).toHaveBeenCalledWith(helper.parentProjectPath, parent.id, { helperProvider: 'codex-cli', countsAs: expect.any(Function) });
     expect(appLog).toHaveBeenCalledWith('core:orchestration', 'info', expect.any(String), {
       meta: { agentId: helper.id, orchestratorId: parent.id, asked: 'bypass', level: 'auto' },
     });
@@ -148,6 +150,23 @@ describe('helper launch ceiling', () => {
       ...plan, ceiling: 'bypass', ceilingAccess: 'full_access',
     });
     expect(appLog).not.toHaveBeenCalled();
+  });
+
+  it('stops walking up a chain whose lookups never return the agent asked for (#6894)', async () => {
+    const self = { ...parent, id: 'someone-else', parentAgentId: parent.id };
+    let lookups = 0;
+    vi.mocked(findParent).mockImplementation(async () => {
+      // Without its own loop check the walk would run out of memory.
+      if (++lookups > 5) throw new Error('walked too far');
+      return { projectPath: helper.parentProjectPath, config: self };
+    });
+    vi.mocked(savedLimits).mockReturnValue({ level: 'full_access' });
+    vi.mocked(resolveHelperLaunchSettings).mockImplementation(async (_project, _id, options) => {
+      await options!.countsAs!(self, undefined);
+      return resolveHelperAccess(undefined, 'same', 'codex-cli');
+    });
+    await capHelperLaunch(project, helper.id, helper, 'codex-cli', full);
+    expect(lookups).toBe(2);
   });
 
   it('falls back to Ask first when the parent is missing', async () => {
