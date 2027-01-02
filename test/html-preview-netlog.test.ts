@@ -98,11 +98,49 @@ it('rejects a recording control that reaches a DNS or system task', () => {
   ]);
   expect(htmlPreviewEvidenceFailures([row], 1)).toContain('0:local-only-control-reached-dns');
 });
-it('requires page execution and both live prefetch elements in every recorded session', () => {
+it('requires page execution and both live prefetch elements in every recorded session when no fixture set is given', () => {
   const proof = { attempted: 'true', static: 'static-dns-prefetch.html-preview-test.invalid', dynamic: 'dynamic-dns-prefetch.html-preview-test.invalid' };
   expect(htmlPreviewFixtureEvidenceFailures([[proof], [proof]])).toEqual([]);
   expect(htmlPreviewFixtureEvidenceFailures([[proof], []])).toEqual(['1:no-live-fixture-proof']);
   expect(htmlPreviewFixtureEvidenceFailures([[{ ...proof, attempted: 'false' }]])).toEqual(['0:no-live-fixture-proof']);
+});
+
+it('allows a benign-only session when every expected hostile fixture emits valid proof in both modes (#6793)', () => {
+  const makeProof = (fixture: string) => ({
+    fixture,
+    attempted: 'true',
+    static: 'static-dns-prefetch.html-preview-test.invalid',
+    dynamic: 'dynamic-dns-prefetch.html-preview-test.invalid',
+  });
+  const expected = { fixtureIds: ['escape-origin', 'webrtc'], runsPerFixture: 2 };
+
+  // All 4 hostile proofs landed in session 0; session 1 only showed harmless pages.
+  const allInFirstSession = [
+    [makeProof('escape-origin'), makeProof('webrtc'), makeProof('escape-origin'), makeProof('webrtc')],
+    [],
+  ];
+  expect(htmlPreviewFixtureEvidenceFailures(allInFirstSession, expected)).toEqual([]);
+
+  // Split unevenly across two sessions (e.g., 3 and 1) also passes.
+  const splitAcrossSessions = [
+    [makeProof('escape-origin'), makeProof('webrtc'), makeProof('escape-origin')],
+    [makeProof('webrtc')],
+  ];
+  expect(htmlPreviewFixtureEvidenceFailures(splitAcrossSessions, expected)).toEqual([]);
+
+  // Missing proof for even one mode of one hostile fixture fails.
+  const missingOneMode = [
+    [makeProof('escape-origin'), makeProof('webrtc'), makeProof('escape-origin')],
+    [],
+  ];
+  expect(htmlPreviewFixtureEvidenceFailures(missingOneMode, expected)).toEqual(['missing-fixture-proof:webrtc:1/2']);
+
+  // A session whose only recorded proofs are invalid still fails.
+  const invalidInSecondSession = [
+    [makeProof('escape-origin'), makeProof('webrtc'), makeProof('escape-origin'), makeProof('webrtc')],
+    [{ ...makeProof('webrtc'), attempted: 'false' }],
+  ];
+  expect(htmlPreviewFixtureEvidenceFailures(invalidInSecondSession, expected)).toEqual(['1:no-live-fixture-proof']);
 });
 
 it('the shared hostile pages emit genuine live parser and DOM hint evidence after preparation', () => {
