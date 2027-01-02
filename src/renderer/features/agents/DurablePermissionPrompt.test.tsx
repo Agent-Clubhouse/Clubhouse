@@ -447,4 +447,22 @@ describe('DurablePermissionPrompt', () => {
       unmount();
     }
   });
+
+  it('updates the 1s countdown without re-running JSON.stringify for non-command inputs', () => {
+    vi.useFakeTimers();
+    const createdAt = Date.now();
+    seed(makePermission({ createdAt, timeoutMs: 15_000, toolInput: { query: 'SELECT 1' } }));
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+
+    render(<DurablePermissionPrompt agentId="agent-1" />);
+    expect(screen.getByTestId('permission-countdown').textContent).toBe('15s');
+    stringifySpy.mockClear();
+
+    for (let i = 0; i < 5; i++) {
+      act(() => { vi.advanceTimersByTime(1000); });
+    }
+    expect(screen.getByTestId('permission-countdown').textContent).toBe('10s');
+    expect(stringifySpy).not.toHaveBeenCalled();
+    stringifySpy.mockRestore();
+  });
 });
