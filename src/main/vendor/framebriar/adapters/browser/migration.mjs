@@ -1,6 +1,7 @@
 import {LIMITS,normalizeReport,digestHex} from '../../src/protocol.mjs';
 import {validDeadline} from './feedback-runtime.mjs';
 import {openDatabase,transact} from './storage.mjs';
+import {sameReport} from './queue.mjs';
 const sha=async blob=>digestHex(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()));
 const BUILD_RE=/^[a-f0-9]{7,40}$/,REFRESH_TOKEN_RE=/^[A-Za-z0-9_-]{43}$/;
 const textEncoder=new TextEncoder(),textDecoder=new TextDecoder();
@@ -49,7 +50,7 @@ export async function migrateLegacyOutbox({endpoint,gameId,queue,indexedDB=globa
       if(!fresh.length){result.alreadyImported++;continue;}
       let size=0;for(const row of fresh){
         const report=normalizeReport(row.report);
-        if(report.gameId!==gameId||report.buildSha!==name.slice(prefix.length)||JSON.stringify(report)!==JSON.stringify(row.report))throw Error('Legacy scope mismatch');
+        if(report.gameId!==gameId||report.buildSha!==name.slice(prefix.length)||!sameReport(row.report,report))throw Error('Legacy scope mismatch');
         if(report.media===null?row.blob!==null:!(row.blob instanceof Blob)||row.blob.size!==report.media.bytes||row.blob.type!==report.media.type)throw Error('Legacy bytes mismatch');
         size+=row.blob?.size??0;if(size>LIMITS.queueBytes)throw Error('Legacy store exceeds bound');
         hashedBytes+=row.blob?.size??0;if(hashedBytes>LIMITS.queueBytes)throw Object.assign(Error('Recovery batch full'),{code:'migration-batch'});

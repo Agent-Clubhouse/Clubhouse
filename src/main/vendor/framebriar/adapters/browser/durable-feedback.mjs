@@ -162,7 +162,8 @@ export function createDurableFeedback(options){
   let running=false,timer,inflight,controller,migrating,migrationAbort,clearing=false,generation=0,migration={state:'not-checked'},accessRetry=false,lastAccessRetry=-Infinity;
   let subscription;
   const {matches,enrollmentNow,fenced,isHeld,serial,settle,watch}=enrollmentQueue(gameId,storage,enrollment);
-  const retryAt=x=>Number.isFinite(x.nextAttemptAt)&&x.nextAttemptAt<=8.64e15?x.nextAttemptAt:0;
+  // No retry waits more than a day, even if the device clock was set back after it was scheduled.
+  const retryAt=x=>Number.isFinite(x.nextAttemptAt)&&x.nextAttemptAt<=8.64e15?Math.min(x.nextAttemptAt,now()+DAY):0;
   const releaseTokenFor=(ref,held)=>heldToken('framebriar-release-v1',ref,held.map(x=>x.report.id));
   const safeReceipt=ack=>{try{onReceipt(ack);}catch{/* Host callbacks cannot alter delivery. */}};
   async function schedule(){
@@ -195,6 +196,10 @@ export function createDurableFeedback(options){
         await storage.defer(item.report.id,{attempts:item.attempts||0,code:'permanent',nextAttemptAt:0});
         continue; // A scoped store must never authorize another game.
       }
+      // Save the shortened wait, or it would move forward with the clock on every pass.
+      const due=retryAt(item);
+      if(due>0&&due<item.nextAttemptAt&&!fenced(item)&&item.code!=='permanent')
+        await storage.defer(item.report.id,{attempts:item.attempts||0,code:item.code,nextAttemptAt:due}).catch(()=>{});
       if(fenced(item)||item.code==='permanent'||(retryAt(item)>now()&&!(retryAccess&&item.code==='access-required')))continue;
       const state=await enrollmentNow();if(!running||ticket!==generation||!isOnline()||!state)return;
       if(item.enrollmentRef!==state.enrollmentRef)continue;

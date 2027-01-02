@@ -1,4 +1,4 @@
-import {LIMITS,normalizeReport} from '../../src/protocol.mjs';
+import {DIAGNOSTICS_CONTRACT,LIMITS,normalizeDiagnostics,normalizeReport,redact} from '../../src/protocol.mjs';
 import {openDatabase,transact} from './storage.mjs';
 const transactionError=(code,message)=>Object.assign(Error(message),{code,stage:'transaction'});
 const unavailable=()=>transactionError('storage-unavailable','Local feedback storage is unavailable');
@@ -13,6 +13,51 @@ function importHistory(marker){
   if(!Array.isArray(marker?.ids)||marker.ids.length>1024)return null;
   for(let i=0;i<marker.ids.length;i++){const id=marker.ids[i];if(typeof id!=='string'||!UUID_V4.test(id))return null;}
   return marker.ids;
+}
+const jsonBytes=value=>new TextEncoder().encode(JSON.stringify(value)).length;
+// 0.10.0 accepted diagnostics tokens that today's rules redact. Repair only a value that is otherwise
+// exactly what the normalizer writes. Size and count are checked on the stored value, before the
+// replacement could hide a wrong `bytes` or an oversize.
+function redactSavedDiagnostics(saved){
+  const entries=saved?.entries;
+  const {limits,tokenPattern,attrs:{tokens,shortTokens,shortTokenPattern}}=DIAGNOSTICS_CONTRACT;
+  if(!Array.isArray(entries)||entries.length>limits.entries||saved.bytes!==jsonBytes(entries)||jsonBytes(saved)>limits.totalBytes)return saved;
+  const token=new RegExp(tokenPattern),shortToken=new RegExp(shortTokenPattern);
+  let changed=false;
+  const scrub=(target,key,pattern)=>{const v=target[key];if(typeof v==='string'&&pattern.test(v)&&redact(v,64)!==v){target[key]='redacted';changed=true;}};
+  const clean=entries.map(e=>{
+    if(!e||typeof e!=='object')return e;
+    const entry={...e};scrub(entry,'ns',token);scrub(entry,'event',token);
+    if(entry.attrs&&typeof entry.attrs==='object'){
+      const attrs=entry.attrs={...entry.attrs};
+      for(const key of tokens)scrub(attrs,key,token);
+      for(const key of shortTokens)scrub(attrs,key,shortToken);
+    }
+    return entry;
+  });
+  if(!changed)return saved;
+  const out={...saved,entries:clean,bytes:jsonBytes(clean)};
+  return JSON.stringify(normalizeDiagnostics(out))===JSON.stringify(out)?out:saved;
+}
+// An older SDK may have saved text that today's rules redact. Re-redact only strings within their
+// limits, so an oversize or otherwise altered report still differs from its normalized form.
+export function redactSaved(report){
+  if(!report||typeof report!=='object')return report;
+  const out={...report};
+  const apply=(target,key,max)=>{const v=target[key];if(typeof v==='string'&&v.length<=max)target[key]=redact(v,max);};
+  apply(out,'notes',LIMITS.notes);apply(out,'scene',120);apply(out,'seed',80);apply(out,'platform',80);
+  if(Array.isArray(out.breadcrumbs))out.breadcrumbs=out.breadcrumbs.map(b=>{
+    if(!b||typeof b!=='object')return b;
+    const crumb={...b};apply(crumb,'code',100);return crumb;
+  });
+  if(out.diagnostics!=null)out.diagnostics=redactSavedDiagnostics(out.diagnostics);
+  return out;
+}
+// Exact equality comes first: redaction cut at a length limit can match again on a second pass,
+// so re-redacting an identical saved report could report a conflict.
+export function sameReport(saved,report){
+  const expected=JSON.stringify(report);
+  return JSON.stringify(saved)===expected||JSON.stringify(redactSaved(saved))===expected;
 }
 // A damaged row cannot contribute a reliable byte count. Refuse the transaction
 // without changing the existing queue. An explicit clear still works.
@@ -77,7 +122,7 @@ export class OfflineQueue {
           if(existing===null&&x.report.id===report.id)existing=x;
           bytes+=x.blob?.size??0;
         }
-        if(existing){if(JSON.stringify(existing.report)!==JSON.stringify(report))fail(conflict());return;}
+        if(existing){if(!sameReport(existing.report,report))fail(conflict());return;}
         if(rows.length>=LIMITS.queueItems||bytes+(blob?.size??0)>LIMITS.queueBytes){fail(full());return;}
         s.put(canonical);
       };
@@ -113,7 +158,7 @@ export class OfflineQueue {
           const newRows=[];
           for(let i=0;i<fresh.length;i++){
             const item=fresh[i],prior=byId.get(item.report.id);
-            if(prior){if(JSON.stringify(prior.report)!==JSON.stringify(item.report)){fail(conflict());return;}continue;}
+            if(prior){if(!sameReport(prior.report,item.report)){fail(conflict());return;}continue;}
             byId.set(item.report.id,item);newRows.push(item);bytes+=item.blob?.size??0;
           }
           if(rows.length+newRows.length>LIMITS.queueItems||bytes>LIMITS.queueBytes){fail(full());return;}
