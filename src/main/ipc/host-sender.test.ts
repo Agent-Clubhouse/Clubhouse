@@ -215,4 +215,80 @@ describe('assertHostSender (#4939)', () => {
     wrapped(hostEvent, 'ok');
     expect(inner).toHaveBeenCalledWith(hostEvent, 'ok');
   });
+
+  it('quietTeardown downgrades destroyed/null-frame rejections to debug while preserving warn for non-teardown senders (#4991)', () => {
+    const inner = vi.fn();
+    const onRefused = vi.fn();
+    const quietWrapped = withHostListener(inner, 'telemetry:emit', { quietTeardown: true, onRefused });
+    const defaultWrapped = withHostListener(inner, 'pty:write');
+
+    expect(isHostGuardedHandler(quietWrapped)).toBe(true);
+
+    // Teardown reasons on quietTeardown listener: refused silently at debug, never warn.
+    for (const [reason, event] of [
+      ['destroyed_or_missing_sender', createMockHostEvent({ destroyed: true })],
+      ['null_sender_frame', createMockHostEvent({ nullSenderFrame: true })],
+    ] as const) {
+      vi.mocked(appLog).mockClear();
+      onRefused.mockClear();
+
+      expect(isHostSender(event, 'telemetry:emit', { quietTeardown: true })).toBe(false);
+      expect(appLog).toHaveBeenCalledWith(
+        'core:security',
+        'debug',
+        'Blocked IPC request from non-host sender',
+        expect.objectContaining({ meta: { channel: 'telemetry:emit', reason } }),
+      );
+      expect(appLog).not.toHaveBeenCalledWith('core:security', 'warn', expect.anything(), expect.anything());
+
+      vi.mocked(appLog).mockClear();
+      expect(() => quietWrapped(event, 'payload')).not.toThrow();
+      expect(inner).not.toHaveBeenCalled();
+      expect(onRefused).toHaveBeenCalledWith(event);
+      expect(appLog).toHaveBeenCalledWith(
+        'core:security',
+        'debug',
+        'Blocked IPC request from non-host sender',
+        expect.objectContaining({ meta: { channel: 'telemetry:emit', reason } }),
+      );
+      expect(appLog).not.toHaveBeenCalledWith('core:security', 'warn', expect.anything(), expect.anything());
+
+      // Non-quiet listeners still warn on teardown reasons.
+      vi.mocked(appLog).mockClear();
+      expect(() => defaultWrapped(event, 'payload')).not.toThrow();
+      expect(appLog).toHaveBeenCalledWith(
+        'core:security',
+        'warn',
+        'Blocked IPC request from non-host sender',
+        expect.objectContaining({ meta: { channel: 'pty:write', reason } }),
+      );
+    }
+
+    // Security-relevant non-teardown reasons STILL log at warn even when quietTeardown is true.
+    for (const [reason, setup] of [
+      ['subframe_sender', () => createMockHostEvent({ subframeUrl: 'https://frame.example/page.html' })],
+      ['non_window_sender', () => createMockHostEvent({ type: 'webview', url: 'https://example.com/' })],
+      ['disallowed_entry_url', () => createMockHostEvent({ url: 'https://evil.example/' })],
+      ['no_browser_window', () => {
+        fromWebContents.mockReturnValueOnce(null);
+        return createMockHostEvent({ url: TEST_HOST_ENTRY_URL });
+      }],
+    ] as const) {
+      vi.mocked(appLog).mockClear();
+      const badEvent = setup();
+      expect(() => quietWrapped(badEvent, 'payload')).not.toThrow();
+      expect(inner).not.toHaveBeenCalled();
+      expect(appLog).toHaveBeenCalledWith(
+        'core:security',
+        'warn',
+        'Blocked IPC request from non-host sender',
+        expect.objectContaining({ meta: { channel: 'telemetry:emit', reason } }),
+      );
+    }
+
+    // Valid host sender still passes through.
+    const hostEvent = createMockHostEvent();
+    quietWrapped(hostEvent, 'ok');
+    expect(inner).toHaveBeenCalledWith(hostEvent, 'ok');
+  });
 });

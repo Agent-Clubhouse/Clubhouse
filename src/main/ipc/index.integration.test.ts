@@ -14,10 +14,11 @@ vi.mock('../services/dispatcher-federation-network', async (importOriginal) => (
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 // ── Electron mock ──────────────────────────────────────────────────────
-// Captures handlers registered via ipcMain.handle / ipcMain.on so we can
-// invoke them directly in tests.
+// Captures handlers registered via ipcMain.handle / ipcMain.on / ipcMain.once
+// so we can invoke them directly and check guard coverage in tests.
 const handleHandlers = new Map<string, (...args: any[]) => any>();
 const onHandlers = new Map<string, (...args: any[]) => any>();
+const onceHandlers = new Map<string, (...args: unknown[]) => unknown>();
 const preloadInvoked = new Set<string>();
 const preloadSent = new Set<string>();
 // Every registration ever made in this file, never cleared: some handler
@@ -25,8 +26,10 @@ const preloadSent = new Set<string>();
 // is cleared between tests would miss them.
 const everHandled = new Set<string>();
 const everOn = new Set<string>();
+const everOnce = new Set<string>();
 const everHandledHandlers = new Map<string, (...args: any[]) => any>();
 const everOnHandlers = new Map<string, (...args: any[]) => any>();
+const everOnceHandlers = new Map<string, (...args: unknown[]) => unknown>();
 
 vi.mock('electron', () => ({
   app: {
@@ -55,7 +58,11 @@ vi.mock('electron', () => ({
       everOnHandlers.set(channel, handler);
     }) as any),
     removeHandler: vi.fn((channel: string) => { handleHandlers.delete(channel); }),
-    once: vi.fn(),
+    once: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
+      onceHandlers.set(channel, handler);
+      everOnce.add(channel);
+      everOnceHandlers.set(channel, handler);
+    }),
     removeListener: vi.fn(),
     emit: vi.fn(),
   },
@@ -429,7 +436,7 @@ vi.mock('../telemetry/local-control', async (importOriginal) => {
 import { BrowserWindow, ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerAllHandlers } from './index';
-import { HOST_SENDER_REFUSED_ERROR, isHostGuardedHandler } from './validation';
+import { HOST_SENDER_REFUSED_ERROR, isHostGuardedHandler, withHostListener } from './validation';
 import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 import { execFile } from 'child_process';
 import { registerBuiltinProviders } from '../orchestrators';
@@ -459,6 +466,7 @@ describe('registerAllHandlers — integration', () => {
     vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false } as never);
     handleHandlers.clear();
     onHandlers.clear();
+    onceHandlers.clear();
     registerAllHandlers();
   });
 
@@ -468,6 +476,7 @@ describe('registerAllHandlers — integration', () => {
     const register = vi.spyOn(annexClient, 'setOwnListenerPortsProvider');
     handleHandlers.clear();
     onHandlers.clear();
+    onceHandlers.clear();
     registerAllHandlers();
     expect(register).toHaveBeenCalledWith(annexServer.liveListenerPorts);
     expect(annexServer.liveListenerPorts()).toEqual({ mainPort: 7443, pairingPort: 7444 });
@@ -758,9 +767,10 @@ describe('preload ↔ main composition', () => {
 });
 
 // ════════════════════════════════════════════════════════════════════════
-// Host-sender guard enumeration: EVERY ipcMain.handle and ipcMain.on
-// registration from registerAllHandlers() (plus telemetry renderer startup
-// handlers) must be structurally wrapped by assertHostSender / isHostSender.
+// Host-sender guard enumeration: EVERY ipcMain.handle, ipcMain.on, and
+// ipcMain.once registration from registerAllHandlers() (plus telemetry
+// renderer startup handlers) must be structurally wrapped by
+// assertHostSender / isHostSender.
 // ════════════════════════════════════════════════════════════════════════
 
 describe('host-sender guard coverage across all registered IPC channels (#4939)', () => {
@@ -772,30 +782,57 @@ describe('host-sender guard coverage across all registered IPC channels (#4939)'
     registerTelemetryRendererHandlers({ getMainWebContentsId: () => undefined, getConfiguredLevel: () => 'off' as never });
   });
 
-  function collectAllRegistrations(): Array<{ kind: 'handle' | 'on'; channel: string; handler: (...args: any[]) => any }> {
-    const entries: Array<{ kind: 'handle' | 'on'; channel: string; handler: (...args: any[]) => any }> = [];
+  type RegisteredIpcHandler = { kind: 'handle' | 'on' | 'once'; channel: string; handler: (...args: unknown[]) => unknown };
+
+  function collectAllRegistrations(): RegisteredIpcHandler[] {
+    const entries: RegisteredIpcHandler[] = [];
     for (const [channel, handler] of everHandledHandlers.entries()) {
       entries.push({ kind: 'handle', channel, handler });
     }
     for (const [channel, handler] of everOnHandlers.entries()) {
       entries.push({ kind: 'on', channel, handler });
     }
+    for (const [channel, handler] of everOnceHandlers.entries()) {
+      entries.push({ kind: 'once', channel, handler });
+    }
     return entries.sort((a, b) => `${a.kind}:${a.channel}`.localeCompare(`${b.kind}:${b.channel}`));
   }
 
-  it('guards every registered ipcMain.handle and ipcMain.on channel', () => {
+  function findUnguardedRegistrations(entries: RegisteredIpcHandler[]): string[] {
+    return entries
+      .filter((e) => !isHostGuardedHandler(e.handler))
+      .map((e) => `${e.kind}:${e.channel}`);
+  }
+
+  it('guards every registered ipcMain.handle, ipcMain.on, and ipcMain.once channel', () => {
     const entries = collectAllRegistrations();
     // Non-vacuous check: registerAllHandlers() registers hundreds of invoke handlers plus .on listeners.
     expect(entries.filter((e) => e.kind === 'handle').length).toBeGreaterThan(600);
     expect(entries.filter((e) => e.kind === 'on').length).toBeGreaterThan(10);
 
-    const unguarded = entries
-      .filter((e) => !isHostGuardedHandler(e.handler))
-      .map((e) => `${e.kind}:${e.channel}`);
+    const unguarded = findUnguardedRegistrations(entries);
     expect(
       unguarded,
-      'Every registered ipcMain.handle / ipcMain.on channel must use withHostSender, withHostValidatedArgs, withHostListener, or withHostValidatedListener',
+      'Every registered ipcMain.handle / ipcMain.on / ipcMain.once channel must use withHostSender, withHostValidatedArgs, withHostListener, or withHostValidatedListener',
     ).toEqual([]);
+  });
+
+  it('flags an unguarded ipcMain.once registration while allowing a guarded one (#4991)', () => {
+    const unguardedChannel = 'test:unguarded-once-channel';
+    const guardedChannel = 'test:guarded-once-channel';
+    try {
+      ipcMain.once(guardedChannel, withHostListener(() => {}, guardedChannel));
+      expect(findUnguardedRegistrations(collectAllRegistrations())).toEqual([]);
+
+      ipcMain.once(unguardedChannel, () => {});
+      expect(findUnguardedRegistrations(collectAllRegistrations())).toEqual([`once:${unguardedChannel}`]);
+    } finally {
+      for (const ch of [unguardedChannel, guardedChannel]) {
+        onceHandlers.delete(ch);
+        everOnce.delete(ch);
+        everOnceHandlers.delete(ch);
+      }
+    }
   });
 
   it('refuses subframe, webview guest, destroyed, and null-senderFrame senders on every guarded channel and logs meta.channel', () => {
@@ -809,17 +846,30 @@ describe('host-sender guard coverage across all registered IPC channels (#4939)'
       ['null_sender_frame', createMockHostEvent({ nullSenderFrame: true })],
     ] as const;
 
+    const quietTeardownChannels = new Set<string>([
+      IPC.TELEMETRY.EMIT,
+      IPC.TELEMETRY.RENDERER_READY,
+    ]);
+    const teardownReasons = new Set<string>([
+      'destroyed_or_missing_sender',
+      'null_sender_frame',
+    ]);
+
     for (const { kind, channel, handler } of guardedEntries) {
       for (const [expectedReason, badEvent] of badEvents) {
         vi.mocked(logService.appLog).mockClear();
-        if (kind === 'on') {
+        if (kind === 'on' || kind === 'once') {
           expect(() => handler(badEvent), `${kind}:${channel} must refuse ${expectedReason} without throwing`).not.toThrow();
         } else {
           expect(() => handler(badEvent), `${kind}:${channel} must refuse ${expectedReason}`).toThrow(HOST_SENDER_REFUSED_ERROR);
         }
+        const expectedLevel =
+          kind === 'on' && quietTeardownChannels.has(channel) && teardownReasons.has(expectedReason)
+            ? 'debug'
+            : 'warn';
         expect(logService.appLog, `${kind}:${channel} must log core:security with meta.channel`).toHaveBeenCalledWith(
           'core:security',
-          'warn',
+          expectedLevel,
           'Blocked IPC request from non-host sender',
           expect.objectContaining({ meta: { channel, reason: expectedReason } }),
         );
