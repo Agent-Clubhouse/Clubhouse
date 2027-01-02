@@ -150,6 +150,16 @@ function parseEvents(raw: string): ChatEvent[] {
 }
 const readText = (file: string): Promise<string> => orIfMissing(fsp.readFile(file, 'utf-8'), '');
 const readBytes = (file: string): Promise<Buffer> => orIfMissing<Buffer>(fsp.readFile(file), Buffer.alloc(0));
+const isEnoent = (error: unknown): boolean => (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+async function pathExists(target: string): Promise<boolean> {
+  try {
+    await fsp.access(target);
+    return true;
+  } catch {
+    // telemetry-exempt: async existence probe matching fs.existsSync without blocking the event loop.
+    return false;
+  }
+}
 /** `work` on an open session file, or `missing` when there is none. */
 const readingFile = <T>(file: string, missing: T, work: (handle: fsp.FileHandle) => Promise<T>): Promise<T> =>
   orIfMissing(withOpenFile(file, 'r', work), missing);
@@ -360,21 +370,41 @@ async function flushPendingWrites(state: AgentState): Promise<void> {
   state.pendingWrites = undefined;
   if (!pending.chunks.length) return;
   const dir = sessionDir(state.agentId);
+  const payload = pending.chunks.join('');
+  let targetState = state;
+  let targetEntry: SessionEntry | undefined = pending.entry;
   let size: number | undefined;
   try {
-    size = await appendLines(pending.file, pending.chunks.join(''), state.sizes);
+    size = await appendLines(pending.file, payload, state.sizes);
   } catch (error) {
     // Discard cached state so advanced in-memory lastSeq cannot be persisted to index.json without the failed chunk bytes on disk.
     discardState(dir);
-    throw error;
+    if (!isEnoent(error) || removedDirs.has(dir)) throw error;
+    // The session folder was removed underneath a cached state: recreate cleanly and retry once.
+    try {
+      targetState = await loadState(state.agentId);
+      size = await appendLines(pending.file, payload, targetState.sizes);
+    } catch (retryError) {
+      discardState(dir);
+      throw retryError;
+    }
+    targetEntry = undefined;
+    for (const chunk of pending.chunks) {
+      const event = parseEvent(chunk);
+      if (event) targetEntry = recordAppend(targetState, event);
+    }
   }
-  try {
-    pending.entry.bytes = size ?? (await fsp.stat(pending.file)).size;
-  } catch (error) {
-    // telemetry-exempt: the events are saved; the next load rebuilds this entry from the file.
-    discardState(dir);
-    appLog('core:chat', 'warn', 'Chat events saved; index update will be retried', { meta: { agentId: state.agentId, error: String(error) } });
+  if (targetEntry) {
+    try {
+      targetEntry.bytes = size ?? (await fsp.stat(pending.file)).size;
+    } catch (error) {
+      // telemetry-exempt: the events are saved; the next load rebuilds this entry from the file.
+      discardState(dir);
+      appLog('core:chat', 'warn', 'Chat events saved; index update will be retried', { meta: { agentId: state.agentId, error: String(error) } });
+      return;
+    }
   }
+  if (targetState !== state) scheduleIndexSave(targetState);
 }
 
 async function drainAgentWrites(agentId: string): Promise<void> {
@@ -400,7 +430,7 @@ async function loadState(agentId: string): Promise<AgentState> {
   await cleanupTranscriptStaging();
   const dir = sessionDir(agentId);
   const cached = states.get(dir);
-  if (cached && fs.existsSync(dir)) return cached;
+  if (cached) return cached;
   discardState(dir);
   const raw = await readText(path.join(dir, 'index.json'));
   let index: SessionIndex = { version: 1, currentSessionId: null, sessions: [] };
@@ -417,7 +447,7 @@ async function loadState(agentId: string): Promise<AgentState> {
     }
   }
   const state: AgentState = { agentId, index, sizes: new Map(), dirty: false };
-  const migrated = !fs.existsSync(dir) && await migrateLegacy(agentId, index);
+  const migrated = !(await pathExists(dir)) && await migrateLegacy(agentId, index);
   await fsp.mkdir(dir, { recursive: true });
   if (!migrated) await importLegacyGrowth(state);
   // Repair an interrupted append or an index saved before its latest appends,
@@ -462,11 +492,16 @@ async function saveDirtyIndex(state: AgentState): Promise<void> {
   if (states.get(dir) !== state) return;
   if (state.pendingWrites) await flushPendingWrites(state);
   if (!state.dirty || states.get(dir) !== state) return;
-  if (!fs.existsSync(dir)) { discardState(dir); return; }
+  if (state.timer) { clearTimeout(state.timer); state.timer = undefined; }
   state.dirty = false;
   try {
-    await saveIndex(dir, state.index);
+    await replaceFile(path.join(dir, 'index.json'), JSON.stringify(state.index), undefined);
   } catch (error) {
+    if (isEnoent(error)) {
+      // telemetry-exempt: the session folder was removed underneath; do not resurrect it with a stale index.
+      discardState(dir);
+      return;
+    }
     // telemetry-exempt: the events are saved; the next save or load rebuilds the index from them.
     state.dirty = true;
     appLog('core:chat', 'warn', 'Chat events saved; index update will be retried', { meta: { agentId: state.agentId, error: String(error) } });
@@ -508,7 +543,7 @@ export function appendChatEvent(event: ChatEvent): Promise<void> {
       const file = transcriptPath(event.agentId, event.sessionId);
       if (state.pendingWrites && state.pendingWrites.file !== file) {
         await flushPendingWrites(state);
-        if (states.get(dir) !== state) state = undefined;
+        state = states.get(dir);
       }
       if (state) {
         const line = JSON.stringify(event) + '\n';
@@ -523,7 +558,8 @@ export function appendChatEvent(event: ChatEvent): Promise<void> {
         pending.bytes += Buffer.byteLength(line);
         if (pending.bytes >= DELTA_FLUSH_MAX_BYTES) {
           await flushPendingWrites(state);
-          if (states.get(dir) !== state) return;
+          state = states.get(dir);
+          if (!state) return;
         } else if (!pending.timer) {
           pending.timer = setTimeout(() => {
             pending.timer = undefined;
@@ -543,14 +579,29 @@ export function appendChatEvent(event: ChatEvent): Promise<void> {
     }
     if (state?.pendingWrites) {
       await flushPendingWrites(state);
-      if (states.get(dir) !== state) state = undefined;
+      state = states.get(dir);
     }
     // Until the split is published, the legacy log remains authoritative.
     // Append there on migration failure so a later attempt includes new events.
     // Once published, each session file is authoritative even without an index.
-    const published = state !== undefined || fs.existsSync(dir);
+    const published = state !== undefined || await pathExists(dir);
     const file = published ? transcriptPath(event.agentId, event.sessionId) : transcriptPath(event.agentId);
-    const size = await appendLines(file, JSON.stringify(event) + '\n', state?.sizes);
+    const line = JSON.stringify(event) + '\n';
+    let size: number | undefined;
+    try {
+      size = await appendLines(file, line, state?.sizes);
+    } catch (error) {
+      if (!state || !isEnoent(error) || removedDirs.has(dir)) throw error;
+      // The session folder was removed underneath a cached state: recreate cleanly and retry once.
+      discardState(dir);
+      try {
+        state = await loadState(event.agentId);
+        size = await appendLines(file, line, state.sizes);
+      } catch (retryError) {
+        discardState(dir);
+        throw retryError;
+      }
+    }
     if (!state) return;
     const entry = recordAppend(state, event);
     try {
