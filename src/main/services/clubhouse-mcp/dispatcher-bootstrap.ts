@@ -238,7 +238,7 @@ export async function createDispatcherManagedAgent(
         // telemetry-exempt: returned in rollbackErrors alongside the original failure
         cleanup.push(error);
       }
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorText(err);
       const outcome = err instanceof BootstrapRefused ? 'refused' : 'failed';
       return jsonResult({
         status: outcome, connectedToDispatcher: false, receipt: { id: receiptId, outcome, ...(config && { agentId: config.id }) },

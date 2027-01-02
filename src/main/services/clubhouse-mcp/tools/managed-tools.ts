@@ -2,6 +2,7 @@ import { settleWithin } from '../../timing';
 import { withRemoteManagementContinuation } from '../../remote-management-authority';
 import { requiredTemplateConsumerPolicy } from '../../managed-agents/template-consumer-policy';
 import { accessWithExecutionPolicy, hasExecutionPolicy, validateStoredExecutionPolicy } from '../../../../shared/execution-policy';
+import { errorText } from '../../../../shared/error-text';
 /**
  * Builder tools (#2900), in the `dispatcher` tool group: every builder
  * action as a Clubhouse MCP tool, so the
@@ -295,8 +296,8 @@ function tool(name: string, grant: ToolGrant, description: string, properties: R
         }, true);
       }
       if (err instanceof ManagedError) return errorResult(`${err.code}: ${err.message}`);
-      appLog('core:mcp', 'warn', `${name} failed`, { meta: { callerId, error: err instanceof Error ? err.message : String(err) } });
-      return errorResult(err instanceof Error ? err.message : String(err));
+      appLog('core:mcp', 'warn', `${name} failed`, { meta: { callerId, error: errorText(err) } });
+      return errorResult(errorText(err));
     }
   }, { group: ORCHESTRATOR_READS.has(name) ? ['dispatcher', 'orchestration'] : 'dispatcher', grant });
 }

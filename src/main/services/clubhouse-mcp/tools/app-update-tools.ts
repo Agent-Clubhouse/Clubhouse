@@ -5,6 +5,7 @@ import { appLog } from '../../log-service';
 import { MobileControlError } from '../../mobile-control';
 import { plainResult as text } from '../tool-result';
 import type { McpToolResult } from '../types';
+import { errorText } from '../../../../shared/error-text';
 
 const COMPUTER_ARG = { type: 'string', description: 'Optional exact computer fingerprint from list_devices. Omit for the computer running this tool.' } as const;
 
@@ -19,7 +20,7 @@ function computerArg(args: Record<string, unknown>): { ok: true; computer: strin
 
 /** Fixed app wording crosses to the agent; unexpected diagnostics stay in local logs. */
 function refusal(err: unknown, logMessage: string, fallback: string): McpToolResult {
-  const message = err instanceof Error ? err.message : String(err);
+  const message = errorText(err);
   appLog('core:mcp', 'warn', logMessage, { meta: { reason: message } });
   if (err instanceof MobileControlError) return text(err.detail ?? err.code, true);
   if (err instanceof Error && err.name === 'RemoteAppUpdateRefusal') return text(err.message, true);

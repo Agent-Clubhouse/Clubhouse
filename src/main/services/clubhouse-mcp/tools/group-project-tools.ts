@@ -32,6 +32,7 @@ import { GROUP_AGENT_CALL_ACTIVATED } from '../../annex-group-agent-calls';
 import { captureGroupCallRegistration } from '../../group-call-registration';
 import { compactResult, errorResult } from '../tool-result';
 import { booleanField, numberField, objectSchema, stringField, stringListField } from '../input-schema';
+import { errorText } from '../../../../shared/error-text';
 
 const groupFollowUpSchema = {
   group_call_id: stringField('Only after a known needs_approval reply and the human answer: the original opaque callId. Unknown outcomes must not be resubmitted.'),
@@ -263,7 +264,7 @@ export function registerGroupProjectTools(): void {
       return compactResult({ posted: true, messageId: msg.id, topic: msg.topic, timestamp: msg.timestamp, ...(warnings.length && { warnings }), ...(wakePreflight.length && { wakePreflight }) });
     } catch (err) {
       // telemetry-exempt: returned as an isError tool result, which the bridge records as a tool_error clubhouse.mcp.tool_call span
-      return errorResult(`Failed to post: ${err instanceof Error ? err.message : String(err)}`);
+      return errorResult(`Failed to post: ${errorText(err)}`);
     }
   }, { grant: { actions: ['group_project.post'], target: 'bound' } });
 
@@ -432,7 +433,7 @@ export function registerGroupProjectTools(): void {
       });
     } catch (err) {
       // telemetry-exempt: shown to the UI as AGENT_WAKE_FAILED and returned as an isError tool result, which the bridge records as a tool_error clubhouse.mcp.tool_call span
-      const errorMessage = err instanceof Error ? err.message : String(err);
+      const errorMessage = errorText(err);
       broadcastToAllWindows(IPC.AGENT.AGENT_WAKE_FAILED, member.id, errorMessage);
       return errorResult(`Failed to wake agent: ${errorMessage}`);
     }
@@ -479,7 +480,7 @@ export function registerGroupProjectTools(): void {
       return compactResult({ subscribed: topics });
     } catch (err) {
       // telemetry-exempt: a bad channel name or too many changes, returned to the agent
-      return errorResult(err instanceof Error ? err.message : String(err));
+      return errorResult(errorText(err));
     }
   }, { grant: { actions: ['group_project.read'], target: 'bound' } });
 

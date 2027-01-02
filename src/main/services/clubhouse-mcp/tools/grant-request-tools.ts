@@ -51,6 +51,7 @@ import { cachedComputers } from './remote-snapshots';
 import { textResult } from '../tool-result';
 import { enumField, objectSchema, stringField } from '../input-schema';
 import { samePath } from '../../../util/same-path';
+import { errorText } from '../../../../shared/error-text';
 
 const GROUP_PROJECT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -478,7 +479,7 @@ export function registerGrantRequestTools(): void {
           );
         } catch (err) {
           // telemetry-exempt: refusal message is returned directly to the calling agent
-          return textResult(err instanceof Error ? err.message : String(err), true);
+          return textResult(errorText(err), true);
         }
       }
 

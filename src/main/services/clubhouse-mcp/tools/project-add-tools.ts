@@ -14,6 +14,7 @@ import { checkProjectFolder, describeFolderGit, registerProjectFolder } from '..
 import { appLog } from '../../log-service';
 import { compactResult } from '../tool-result';
 import { objectSchema } from '../input-schema';
+import { errorText } from '../../../../shared/error-text';
 
 const DISPLAY_NAME_MAX = 200;
 
@@ -61,7 +62,7 @@ async function addProject(agentId: string, args: Record<string, unknown>): Promi
       project = updated.find((p) => p.id === project.id) ?? project;
     } catch (err) {
       // telemetry-exempt: registration succeeded; report the remaining naming step separately.
-      displayNameError = err instanceof Error ? err.message : String(err);
+      displayNameError = errorText(err);
       appLog('core:mcp', 'warn', 'add_project display name failed', {
         meta: { agentId, projectId: project.id, error: displayNameError },
       });
@@ -110,7 +111,7 @@ export function registerProjectAddTools(): void {
       try {
         return await addProject(agentId, args);
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
+        const message = errorText(err);
         // telemetry-exempt: logged; the error reaches the agent as the tool result
         appLog('core:mcp', 'warn', 'add_project failed', { meta: { agentId, error: message } });
         return compactResult({ status: 'failed', message }, true);

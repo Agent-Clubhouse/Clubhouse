@@ -3,6 +3,7 @@ import { registerGlobalTool } from '../tool-registry';
 import { paneState, commandPane } from '../../agent-panel-mcp-bridge';
 import { validatePaneOpen } from '../../../../shared/agent-panel-mcp';
 import { compactResult } from '../tool-result';
+import { errorText } from '../../../../shared/error-text';
 export function registerPaneTools(): void {
  for (const name of ['pane_state', 'pane_open', 'pane_close']) registerGlobalTool(name, {
  description: name + ': ' + (name === 'pane_state' ? 'Read state, tabs, Follow and selection of' : name === 'pane_open' ? 'Open a surface in' : 'Close') + " only the calling agent's own panel. No grant required. Other agents cannot be targeted.",
@@ -21,7 +22,7 @@ export function registerPaneTools(): void {
  return compactResult(state);
  } catch (error) {
  // telemetry-exempt: structured refusal returned directly to authenticated caller.
- return compactResult({ code: 'PANE_REQUEST_REFUSED', message: error instanceof Error ? error.message : String(error) }, true);
+ return compactResult({ code: 'PANE_REQUEST_REFUSED', message: errorText(error) }, true);
  }
  }, { grant: [], group: 'agentPanel' });
 }

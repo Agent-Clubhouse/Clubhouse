@@ -281,7 +281,7 @@ async function ensureDebuggerAttached(wc: Electron.WebContents): Promise<void> {
     attachedDebuggers.delete(wcId);
     executionContexts.delete(wcId);
     appLog('core:mcp', 'error', 'Failed to attach debugger', {
-      meta: { webContentsId: wcId, error: err instanceof Error ? err.message : String(err) },
+      meta: { webContentsId: wcId, error: errorText(err) },
     });
     throw err;
   }

@@ -1,4 +1,5 @@
 import type { ExecutionPolicy } from '../execution-policy';
+import { errorText } from '../error-text';
 /**
  * Runtime seam (docs/structured-chat-research.md §7.2).
  *
@@ -647,7 +648,7 @@ export function toPreWriteError(err: unknown, code: ChatNonAdmissionCode, attemp
       ? new ChatNonAdmissionError(err.message, { stage: err.stage, code: err.code, attemptId, rpcCode: err.rpcCode, cause: err.cause ?? err })
       : err;
   }
-  return new ChatNonAdmissionError(err instanceof Error ? err.message : String(err), {
+  return new ChatNonAdmissionError(errorText(err), {
     stage: 'before_write',
     code,
     attemptId,
