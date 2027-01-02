@@ -1,3 +1,4 @@
+import { Profiler } from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import type { ChatEvent } from '../../../shared/chat';
@@ -213,5 +214,26 @@ describe('a controller helper opened from the Helpers row (helper ownership)', (
     expect(respond).not.toHaveBeenCalled();
     fireEvent.click(within(card).getByRole('button', { name: /Allow/ }));
     await waitFor(() => expect(respond).toHaveBeenCalledWith('h1', 'p1', 'allow', undefined));
+  });
+
+  it('skips re-renders when unrelated dispatcher helpers update', () => {
+    const h1 = { agentId: 'h1', name: 'Fixer', task: 'Fix test', status: { state: 'working' as const, since: null, taps: 0, pendingTaps: 0 } };
+    useChatStore.setState({ agents: { h1: foldChatEvents(undefined, 'h1', helperEvents()) }, loading: {}, partial: {}, loaded: { h1: true } });
+    useDispatcherHelpersStore.setState({ helpers: [h1] });
+
+    let renders = 0;
+    render(
+      <Profiler id="helper-view" onRender={() => { renders += 1; }}>
+        <DispatcherHelperView agentId="h1" />
+      </Profiler>,
+    );
+    renders = 0;
+
+    act(() => {
+      useDispatcherHelpersStore.setState({
+        helpers: [h1, { agentId: 'h2', name: 'Other', task: 'Other task', status: { state: 'working', since: null, taps: 0, pendingTaps: 0 } }],
+      });
+    });
+    expect(renders).toBe(0);
   });
 });

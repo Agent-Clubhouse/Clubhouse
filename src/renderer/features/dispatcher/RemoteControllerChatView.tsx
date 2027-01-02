@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChatEvent, ChatSessionSummary } from '../../../shared/chat';
 import type { ControllerChatPage, ControllerChatQuery, ControllerReadResult } from '../../../shared/controller-chat';
 import { compactControllerEvents } from '../../../shared/controller-chat';
@@ -35,12 +35,15 @@ export function RemoteControllerChatView({ machine }: { machine: string }) {
   const [events, setEvents] = useState<ChatEvent[]>([]);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [loading, setLoading] = useState(true);
+  const failureRef = useRef<Failure | null>(null); failureRef.current = failure;
+  const loadingRef = useRef(true); loadingRef.current = loading;
   const [earlierLoading, setEarlierLoading] = useState(false);
   const [retry, setRetry] = useState(0);
   const generation = useRef(0);
   const current = useRef<ControllerChatPage | null>(null);
   const historyRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
   const state = useMemo(() => foldChatEvents(undefined, page?.agentId ?? 'remote-controller', events), [page?.agentId, events]);
+  const remoteChat = useMemo(() => ({ machineName }), [machineName]);
 
   useEffect(() => {
     void loadDevices();
@@ -53,9 +56,12 @@ export function RemoteControllerChatView({ machine }: { machine: string }) {
     let lastSeq = 0;
     let session: string | null = null;
     let idleDelay = 5000;
+    let pending = false;
     const alive = () => generation.current === token;
-    setPage(null); current.current = null; setEvents([]); setFailure(null); setLoading(true); setEarlierLoading(false);
+    setPage(null); current.current = null; setEvents([]); failureRef.current = null; setFailure(null); loadingRef.current = true; setLoading(true); setEarlierLoading(false);
     const load = async (initial: boolean) => {
+      if (pending) return;
+      pending = true;
       try {
         const opts: ControllerChatQuery = selected ? { sessionId: selected } : {};
         if (!initial) opts.afterSeq = lastSeq;
@@ -68,38 +74,62 @@ export function RemoteControllerChatView({ machine }: { machine: string }) {
         }
         if (!alive()) return;
         if (result.status === 'rate_limited') {
-          timer = setTimeout(() => { void load(initial); }, result.retryAfterMs);
+          if (!document.hidden) timer = setTimeout(() => { if (!document.hidden) void load(initial); }, result.retryAfterMs);
           return;
         }
-        setLoading(false);
-        if (result.status !== 'ok') { setFailure(result.status); return; }
+        if (loadingRef.current) { loadingRef.current = false; setLoading(false); }
+        if (result.status !== 'ok') {
+          if (failureRef.current !== result.status) { failureRef.current = result.status; setFailure(result.status); }
+          return;
+        }
         const next = result.value;
         session = next.sessionId;
         lastSeq = next.events[next.events.length - 1]?.seq ?? (initial ? 0 : lastSeq);
         // Polls carry only new events; keep the oldest-history cursor already loaded by the user.
-        const mergedPage = initial ? next : { ...next, nextBeforeSeq: current.current?.nextBeforeSeq ?? null };
-        current.current = mergedPage;
-        setPage(mergedPage);
-        setEvents((prev) => mergeControllerEvents(initial ? [] : prev, next.events));
-        setFailure(null);
+        const prevPage = current.current;
+        const mergedPage = initial ? next : { ...next, nextBeforeSeq: prevPage?.nextBeforeSeq ?? null };
+        const pageUnchanged = !initial && prevPage !== null
+          && prevPage.agentId === mergedPage.agentId
+          && prevPage.sessionId === mergedPage.sessionId
+          && prevPage.nextBeforeSeq === mergedPage.nextBeforeSeq
+          && prevPage.nextAfterSeq === mergedPage.nextAfterSeq;
+        if (!pageUnchanged) {
+          current.current = mergedPage;
+          setPage(mergedPage);
+        }
+        if (initial || next.events.length > 0) {
+          setEvents((prev) => mergeControllerEvents(initial ? [] : prev, next.events));
+        }
+        if (failureRef.current !== null) { failureRef.current = null; setFailure(null); }
         // Archives stay still. Current sessions catch up one bounded page at a time.
         idleDelay = !initial && next.events.length === 0 ? Math.min(30_000, idleDelay * 2) : 5000;
-        if (!selected) timer = setTimeout(() => { void load(false); }, next.nextAfterSeq !== null ? 1000 : idleDelay);
+        if (!selected && !document.hidden) {
+          timer = setTimeout(() => { if (!document.hidden) void load(false); }, next.nextAfterSeq !== null ? 1000 : idleDelay);
+        }
       } catch {
         // telemetry-exempt: the view shows a safe error and waits for an explicit retry.
         if (alive()) { setLoading(false); setFailure('error'); }
+      } finally {
+        pending = false;
       }
     };
+    const onVisibilityChange = () => {
+      if (!alive() || selected) return;
+      if (timer) { clearTimeout(timer); timer = undefined; }
+      if (!document.hidden) void load(current.current === null);
+    };
     void load(true);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       generation.current++;
       if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (historyRetry.current) clearTimeout(historyRetry.current);
       historyRetry.current = null;
     };
   }, [machine, selected, retry, connection, reverseReady, reverseRevision]);
 
-  const earlier = async () => {
+  const earlier = useCallback(async () => {
     const before = current.current;
     if (!before?.nextBeforeSeq || earlierLoading) return;
     const token = generation.current;
@@ -128,7 +158,11 @@ export function RemoteControllerChatView({ machine }: { machine: string }) {
       } finally { if (!retrying && token === generation.current) setEarlierLoading(false); }
     };
     await readPage();
-  };
+  }, [machine, earlierLoading]);
+  const onShowEarlier = useMemo(
+    () => (page?.nextBeforeSeq && !earlierLoading ? () => { void earlier(); } : undefined),
+    [page?.nextBeforeSeq, earlierLoading, earlier],
+  );
   const loadSessions = async () => {
     const token = generation.current;
     setSessionsError(false);
@@ -143,7 +177,7 @@ export function RemoteControllerChatView({ machine }: { machine: string }) {
     }
   };
 
-  return <RemoteChatContext.Provider value={{ machineName }}>
+  return <RemoteChatContext.Provider value={remoteChat}>
     <section className="h-full min-h-0 flex flex-col bg-ctp-base" aria-label="Remote controller session" data-testid="remote-controller-chat">
       <div className="flex-shrink-0 px-7 py-2 text-xs text-ctp-overlay1 border-b border-surface-0 flex flex-wrap items-center gap-2">
         <h2 className="font-medium text-ctp-subtext0">{DISPATCHER_CONTROLLER_NAME} on {machineName}</h2>
@@ -162,7 +196,7 @@ export function RemoteControllerChatView({ machine }: { machine: string }) {
       <div className="flex-1 min-h-0 flex flex-col">
         <ChatStream state={state} agentName={DISPATCHER_CONTROLLER_NAME} announce={false}
           emptyMessage={loading ? 'Loading session…' : failure ? 'Session unavailable.' : 'This session has no messages.'}
-          onShowEarlier={page?.nextBeforeSeq && !earlierLoading ? () => { void earlier(); } : undefined} />
+          onShowEarlier={onShowEarlier} />
       </div>
     </section>
   </RemoteChatContext.Provider>;

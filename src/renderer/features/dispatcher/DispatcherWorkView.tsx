@@ -1,7 +1,7 @@
 import { ControllerAskView } from './ControllerAskView';
 import { useDispatcherStore } from './dispatcherStore';
 import { useControllerWaiting } from '../../chrome/sidebar/useNeedsAttention';
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { createChatViewState, useAnswering } from '../../stores/chatStore';
 import { QueuePermissionCard } from '../agents/QueuePermissionCard';
 import { ChatStream } from '../agents/chat/ChatStream';
@@ -11,7 +11,7 @@ import { PendingSteps, usePendingAnswers } from '../agents/chat/usePendingAnswer
 import { PermissionCard } from '../agents/chat/ApprovalDock';
 import { ApprovalAgentContext, InlineApprovalContext } from '../agents/chat/InlineApproval';
 import { requestPreview } from '../agents/chat/view-model';
-import { useDispatcherHelpers } from './dispatcherHelpers';
+import { useDispatcherHelpersStore } from './dispatcherHelpers';
 import { helperStatusLine } from '../../../shared/helper-ownership';
 import { activeRunSince, startedFreshNotice } from './work-conversation';
 import { useDispatcherDebugHelpers, useProviderName } from './dispatcherDebug';
@@ -140,22 +140,25 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
   return controller ? <ControllerAskView agentId={agentId} /> : <DispatcherHelperAgentView agentId={agentId} />;
 }
 
+const EMPTY_WAITING: string[] = [];
+
 function DispatcherHelperAgentView({ agentId }: { agentId: string }) {
-  const helper = useDispatcherHelpers().find((h) => h.agentId === agentId) ?? null;
+  const helper = useDispatcherHelpersStore((s) => s.helpers.find((h) => h.agentId === agentId) ?? null);
   const actions = useChatActions(agentId);
   const chat = useTranscript(agentId);
   const { state } = chat;
   const name = helper?.name ?? agentId;
 
   const pending = state.pendingPermissions;
-  const waiting = useMemo(() => pending.map((p) => p.requestId), [pending]);
+  const waiting = useMemo(() => (pending.length === 0 ? EMPTY_WAITING : pending.map((p) => p.requestId)), [pending]);
   const { unlinkedQueue, queueIndex, selectQueue, requestIndex, selectRequest, answered, respondPermission } =
     usePendingAnswers({ agentId, sessionId: state.sessionId, waiting, actions });
   const activeQueuePermission = unlinkedQueue[queueIndex];
   const permission = pending[requestIndex];
   const permissionBusy = useAnswering(agentId, permission?.requestId ?? '') || answered.has(permission?.requestId ?? '');
 
-  const permissionCard = (request: (typeof pending)[number], busy: boolean) => (
+  const permissionItems = pending.length > 0 ? state.items : null;
+  const permissionCard = useCallback((request: (typeof pending)[number], busy: boolean) => (
     <PermissionCard
       key={request.requestId}
       busy={busy}
@@ -163,17 +166,20 @@ function DispatcherHelperAgentView({ agentId }: { agentId: string }) {
       queueSize={1}
       agentName={name}
       extras={state.capabilities?.permissionExtras}
-      {...requestPreview(state.items, request)}
+      {...requestPreview(permissionItems ?? [], request)}
       onRespond={respondPermission}
     />
-  );
+  ), [name, state.capabilities?.permissionExtras, permissionItems, respondPermission]);
 
-  const inlineApproval = (requestId: string, busy: boolean, itemSessionId?: string) => {
-    if (itemSessionId && itemSessionId !== state.sessionId) return null;
-    const p = pending.find((r) => r.requestId === requestId);
-    if (!p) return null;
-    return permissionCard(p, busy || answered.has(requestId));
-  };
+  const inlineApproval = useMemo(() => {
+    if (pending.length === 0) return null;
+    return (requestId: string, busy: boolean, itemSessionId?: string) => {
+      if (itemSessionId && itemSessionId !== state.sessionId) return null;
+      const p = pending.find((r) => r.requestId === requestId);
+      if (!p) return null;
+      return permissionCard(p, busy || answered.has(requestId));
+    };
+  }, [pending, state.sessionId, permissionCard, answered]);
 
   return (
     <div className="h-full flex flex-col bg-ctp-base" data-testid="dispatcher-helper-view" data-agent-id={agentId}>

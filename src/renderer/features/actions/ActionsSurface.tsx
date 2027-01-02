@@ -94,8 +94,11 @@ export function RemoteActionsSurface({ host, label, children }: { host: string; 
   }, [host]);
   useEffect(() => {
     live.current = true;
-    const timer = setInterval(() => { for (const listener of listeners.current) listener(); }, 3000);
-    return () => { live.current = false; clearInterval(timer); };
+    const notify = () => { for (const listener of listeners.current) listener(); };
+    const onVisibilityChange = () => { if (!document.hidden) notify(); };
+    const timer = setInterval(() => { if (!document.hidden) notify(); }, 3000);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => { live.current = false; clearInterval(timer); document.removeEventListener('visibilitychange', onVisibilityChange); };
   }, [host]);
   const check = async () => {
     if (!pending) return;
@@ -124,7 +127,12 @@ export function RemoteActionsSurface({ host, label, children }: { host: string; 
       if (live.current && pendingRef.current?.operation === original.operation && uncertain.get(host)?.operation === original.operation) setNotice('This host is unavailable. The previous outcome remains unknown.');
     }
   };
-  return <context.Provider value={{ api, host, lifetime, currentLifetime: () => remoteHumanLifetime(host), options: catalog?.lifetime === lifetime ? catalog.value.context : undefined }}>
+  const options = catalog?.lifetime === lifetime ? catalog.value.context : undefined;
+  const contextValue = useMemo(
+    () => ({ api, host, lifetime, currentLifetime: () => remoteHumanLifetime(host), options }),
+    [api, host, lifetime, options],
+  );
+  return <context.Provider value={contextValue}>
     <p className="text-xs text-ctp-subtext0">Managing Actions on {label}. Targets are resolved by that computer.</p>
     {catalog && catalog.lifetime !== lifetime && <p role="alert">The host connection changed. Previously shown Actions and drafts need a fresh host-state review before they can be applied.</p>}
     {notice && <div role="status">{notice}</div>}
