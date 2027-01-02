@@ -8,6 +8,7 @@ import { tel } from '../../telemetry/facade';
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import { stopStructuredChild } from '../../orchestrators/adapters/stop-structured-child';
 import { LogRedactor } from '../../../shared/log-redaction';
+import { isRecord } from '../../../shared/records';
 import { cleanInheritedEnv, cleanSpawnEnv } from '../../util/shell';
 import { killStructuredChild, type StructuredSpawnCommand } from '../../orchestrators/adapters/structured-spawn';
 import type { AcpConnector, AcpLog, JsonRpcMessage } from './connection';
@@ -74,7 +75,7 @@ export function stdioConnector(opts: AcpStdioOpts): AcpConnector {
         log('warn', 'Malformed JSON line from ACP agent', { length: text.length });
         return;
       }
-      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) onMessage(parsed as JsonRpcMessage);
+      if (isRecord(parsed)) onMessage(parsed as unknown as JsonRpcMessage);
       else log('warn', 'ACP line is not a JSON-RPC object', { length: text.length });
     };
 

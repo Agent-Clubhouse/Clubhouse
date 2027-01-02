@@ -5,6 +5,7 @@
  * helper only. Nothing is saved back.
  */
 import type { HelperStartArgs } from '../../../shared/types';
+import { errorText } from '../../../shared/error-text';
 import { managedPluginSelections, CLUBHOUSE_MCP_PART_ID, type ManagedAgentSetup, type ManagedHelperChanges, type ManagedTemplateSettings } from '../../../shared/managed-agents-types';
 import type { ManagedAgentsService } from './service';
 import { ensureBuiltinsOnceFor } from './builtins-once';
@@ -56,7 +57,7 @@ export async function managedHelperSetup(
     await ensureBuiltinsOnceFor(service);
   } catch (err) {
     // telemetry-exempt: logged; the checks below refuse the start if a part it needs is missing.
-    appLog('core:managed', 'warn', 'Could not install the built-in agent parts before a helper start', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:managed', 'warn', 'Could not install the built-in agent parts before a helper start', { meta: { error: errorText(err) } });
   }
   const { templateId: defaultId, appDefault } = await helperTemplateFor(service, agentTemplateId);
   // Off (the default), only the helper template the person set is used. Naming it, or the

@@ -11,6 +11,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { errorText } from '../../../shared/error-text';
 import * as agentConfig from '../agent-config';
 import * as gitExclude from '../git-exclude-manager';
 import { appLog } from '../log-service';
@@ -122,7 +123,7 @@ export function queueManagedExcludes(projectPath: string, deps: ManagedExcludeDe
   const previous = queues.get(projectPath) ?? Promise.resolve();
   const run = () => refreshManagedExcludes(projectPath, deps).then(() => deps.onRefreshed?.(projectPath)).catch((err) => {
     // telemetry-exempt: not a git project, or the exclude file is read-only; the agents work either way.
-    appLog('core:managed', 'warn', 'Could not update managed files in git excludes', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:managed', 'warn', 'Could not update managed files in git excludes', { meta: { error: errorText(err) } });
   });
   const current = previous.then(run, run);
   queues.set(projectPath, current);
@@ -150,7 +151,7 @@ export function watchManagedExcludes(deps: ManagedExcludeDeps = defaultDeps): ()
       return queueManagedExcludes(projectPath, deps);
     }).catch((err) => {
       // telemetry-exempt: logged; the next start refreshes the blocks.
-      appLog('core:managed', 'warn', 'Could not read a project\'s agents for git excludes', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      appLog('core:managed', 'warn', 'Could not read a project\'s agents for git excludes', { meta: { error: errorText(err) } });
     });
   });
 }

@@ -4,6 +4,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { isDisposedAgent, parentLinkErrorIn } from '../../shared/agent-helpers';
 import { helperAccessRequest } from '../../shared/orchestration-policy';
+import { isRecord } from '../../shared/records';
 import { DurableAgentConfig, HELPER_HANDOFF_HOWS, HelperHandoff, HelperHandoffHow } from '../../shared/types';
 import { isMissingFileError } from '../util/missing-file';
 import { readStateFile } from '../util/state-file-backup';
@@ -97,8 +98,8 @@ export function deduplicateAgents(agents: DurableAgentConfig[]): { agents: Durab
 
 /** A persisted record is usable only if it is an object with a non-empty string ID. */
 export function isAgentRecord(value: unknown): value is DurableAgentConfig {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    && typeof (value as { id?: unknown }).id === 'string' && (value as { id: string }).id.length > 0;
+  return isRecord(value)
+    && typeof value.id === 'string' && value.id.length > 0;
 }
 
 export const readTextFile = (file: string): Promise<string> => fsp.readFile(file, 'utf-8');
