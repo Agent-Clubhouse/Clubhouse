@@ -41,7 +41,6 @@ export const identity = () => ({
 });
 
 export const tls = () => ({
-  createTlsClientOptions: vi.fn().mockReturnValue({ cert: 'test-cert', key: 'test-key', rejectUnauthorized: false }),
   getOrCreateCert: vi.fn().mockReturnValue({ certPem: 'test-cert', keyPem: 'test-key' }),
 });
 

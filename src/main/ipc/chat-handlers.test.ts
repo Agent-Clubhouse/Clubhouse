@@ -73,7 +73,7 @@ vi.mock('../services/agent-runtime/checkpoint-tracker', async (importOriginal) =
   ...await importOriginal<typeof import('../services/agent-runtime/checkpoint-tracker')>(),
   handleChatEventForCheckpoints: chatBus.checkpoint,
 }));
-vi.mock('../services/chat-runtime-settings', () => ({ loadSettings: vi.fn(), saveSettings: vi.fn(), isChatEnabled: () => true, getSettings: () => ({}) }));
+vi.mock('../services/chat-runtime-settings', () => ({ saveSettings: vi.fn(), isChatEnabled: () => true, getSettings: () => ({}) }));
 vi.mock('../services/annex-event-bus', () => ({ emitHookEvent: vi.fn() }));
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
