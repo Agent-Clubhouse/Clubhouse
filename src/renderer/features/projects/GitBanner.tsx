@@ -3,15 +3,14 @@ import { NoticeBar, NoticeBarButton } from '../../components/NoticeBar';
 import { useProjectStore } from '../../stores/projectStore';
 
 export function GitBanner() {
-  const { activeProjectId, projects, gitStatus, gitInit } = useProjectStore();
+  const activeProjectId = useProjectStore((s) => s.activeProjectId);
+  const project = useProjectStore((s) => (activeProjectId ? s.projects.find((p) => p.id === activeProjectId) : undefined));
+  const hasGit = useProjectStore((s) => (activeProjectId ? s.gitStatus[activeProjectId] : undefined));
+  const gitInit = useProjectStore((s) => s.gitInit);
   const [dismissed, setDismissed] = useState<Record<string, boolean>>({});
   const [initing, setIniting] = useState(false);
 
-  if (!activeProjectId) return null;
-  const project = projects.find((p) => p.id === activeProjectId);
-  if (!project) return null;
-
-  const hasGit = gitStatus[activeProjectId];
+  if (!activeProjectId || !project) return null;
   if (hasGit !== false || dismissed[activeProjectId]) return null;
 
   const handleGitInit = async () => {

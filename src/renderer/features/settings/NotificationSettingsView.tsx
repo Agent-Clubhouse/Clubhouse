@@ -20,7 +20,9 @@ const TOGGLES: { key: NotificationToggleKey; also?: NotificationToggleKey; label
 ];
 
 function BadgeSettingsSection() {
-  const { enabled, pluginBadges, saveAppSettings } = useBadgeSettingsStore();
+  const enabled = useBadgeSettingsStore((s) => s.enabled);
+  const pluginBadges = useBadgeSettingsStore((s) => s.pluginBadges);
+  const saveAppSettings = useBadgeSettingsStore((s) => s.saveAppSettings);
 
   return (
     <SettingsSection title="Badges">
@@ -45,7 +47,8 @@ function BadgeSettingsSection() {
 // ── Sounds ─────────────────────────────────────────────────────────────
 
 function SoundSection() {
-  const { settings, saveSettings } = useSoundStore();
+  const settings = useSoundStore((s) => s.settings);
+  const saveSettings = useSoundStore((s) => s.saveSettings);
 
   if (!settings) return null;
 
@@ -70,7 +73,9 @@ function SoundSection() {
 // ── Main View ──────────────────────────────────────────────────────────
 
 export function NotificationSettingsView() {
-  const { settings, loadSettings, saveSettings } = useNotificationStore();
+  const settings = useNotificationStore((s) => s.settings);
+  const loadSettings = useNotificationStore((s) => s.loadSettings);
+  const saveSettings = useNotificationStore((s) => s.saveSettings);
   const loadBadgeSettings = useBadgeSettingsStore((s) => s.loadSettings);
   const loadSoundSettings = useSoundStore((s) => s.loadSettings);
 

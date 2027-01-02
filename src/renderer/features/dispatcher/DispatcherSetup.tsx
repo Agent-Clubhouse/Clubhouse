@@ -70,7 +70,12 @@ export interface DispatcherSetupProps {
 }
 
 export function DispatcherSetup({ state, reopened = false, onClose }: DispatcherSetupProps) {
-  const { draft, step, start, update, setStep, reset } = useSetupDraftStore();
+  const draft = useSetupDraftStore((s) => s.draft);
+  const step = useSetupDraftStore((s) => s.step);
+  const start = useSetupDraftStore((s) => s.start);
+  const update = useSetupDraftStore((s) => s.update);
+  const setStep = useSetupDraftStore((s) => s.setStep);
+  const reset = useSetupDraftStore((s) => s.reset);
   const enabledIds = useOrchestratorStore((s) => s.enabled);
   const loadOrchestrators = useOrchestratorStore((s) => s.loadSettings);
   const { saving, error, run } = useSaving();
@@ -320,7 +325,8 @@ function BehaviorStep({ draft, update, currentProvider, modelsByHand }: StepProp
 
 function PersonalityStep({ draft, update }: StepProps) {
   const groupId = useId();
-  const { tried, setTried } = useSetupDraftStore();
+  const tried = useSetupDraftStore((s) => s.tried);
+  const setTried = useSetupDraftStore((s) => s.setTried);
   const [trying, setTrying] = useState(false);
   const providerName = useProviderName(draft.provider);
 

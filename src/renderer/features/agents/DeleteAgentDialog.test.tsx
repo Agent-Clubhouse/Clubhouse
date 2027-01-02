@@ -877,4 +877,27 @@ describe('local same-confirmation ignored preview', () => {
     expect(mockExecuteDelete).not.toHaveBeenCalled();
   });
 
+  it('skips re-rendering on unrelated agent detailedStatus and project icon updates', async () => {
+    let renders = 0;
+    const { Profiler } = await import('react');
+    render(
+      <Profiler id="delete-dialog" onRender={() => { renders += 1; }}>
+        <DeleteAgentDialog />
+      </Profiler>,
+    );
+    await screen.findByTestId('legacy-ignored-notice');
+    const settled = renders;
+
+    act(() => {
+      useAgentStore.setState((s) => ({
+        agentDetailedStatus: { ...s.agentDetailedStatus, other: { state: 'working', message: 'Busy', timestamp: 123 } },
+        agents: { ...s.agents, other: { id: 'other', projectId: 'proj-1', name: 'Other', kind: 'durable', status: 'running', color: 'green' } as never },
+      }));
+      useProjectStore.setState((s) => ({
+        projectIcons: { ...s.projectIcons, 'proj-2': 'data:image/png;base64,xyz' },
+      }));
+    });
+    expect(renders).toBe(settled);
+  });
+
 });

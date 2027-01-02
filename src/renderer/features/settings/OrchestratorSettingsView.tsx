@@ -426,8 +426,8 @@ function AppAgentSettings() {
 // ── Project-level: unified project defaults ─────────────────────────────
 
 function ProjectAgentSettings({ projectId }: { projectId: string }) {
-  const { projects, updateProject } = useProjectStore();
-  const project = projects.find((p) => p.id === projectId);
+  const project = useProjectStore((s) => s.projects.find((p) => p.id === projectId));
+  const updateProject = useProjectStore((s) => s.updateProject);
   const enabled = useOrchestratorStore((s) => s.enabled);
   const allOrchestrators = useOrchestratorStore((s) => s.allOrchestrators);
   const enabledOrchestrators = allOrchestrators.filter((o) => enabled.includes(o.id));
