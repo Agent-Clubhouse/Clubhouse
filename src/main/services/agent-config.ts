@@ -1,7 +1,7 @@
 import { captureIconCleanup } from './icon-cleanup';
 import { asAgentActivity, noteProviderSelection, withAgentActivity } from './agent-transition';
 import * as path from 'path';
-import { app } from 'electron';
+import { getBaseDirPath } from './base-dir';
 import { DurableAgentConfig, DurableConfigUpdates, OrchestratorId } from '../../shared/types';
 import type { DurableWorktreeOptions } from '../../shared/types';
 import { type DurableConfigPersistence, type DurableConfigUpdateResult } from '../../shared/durable-config-result';
@@ -327,8 +327,7 @@ async function updateDurableInner(
   const agents = writePrecondition ? cloneAgents(entry.agents) : entry.agents;
   const agent = writePrecondition ? agents.find(row => row.id === agentId) : entry.agentsById.get(agentId);
   if (!agent) return;
-  const iconDirectory = path.join(app.getPath('home'), app.isPackaged ? '.clubhouse' : '.clubhouse-dev', 'agent-icons');
-  const cleanupIcon = updates.icon !== undefined || updates.emoji !== undefined ? captureIconCleanup(iconDirectory, agentId, [
+  const cleanupIcon = updates.icon !== undefined || updates.emoji !== undefined ? captureIconCleanup(path.join(getBaseDirPath(), 'agent-icons'), agentId, [
     { file: agentsConfigPath(projectPath), rows: value => Array.isArray(value) && value.every(isAgentRecord) ? value : undefined },
     { file: agentsBackupPath(projectPath), optional: true, rows: value => Array.isArray(value) && value.every(isAgentRecord) ? value : undefined },
   ], () => { const entry = configCache.get(projectPath); return !!entry && !entry.pendingFlush && !entry.dirty; }) : undefined;

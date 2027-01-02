@@ -157,7 +157,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 it.each(['replace', 'clear', 'emoji'] as const)('a refused agent image %s keeps its primary and original bytes', async action => {
   const project = path.join(state.dir, 'project');
   const agentsFile = path.join(project, '.clubhouse', 'agents.json');
-  const icons = path.join(state.dir, '.clubhouse-dev', 'agent-icons');
+  const icons = path.join(state.dir, 'agent-icons');
   await actual.mkdir(path.dirname(agentsFile), { recursive: true }); await actual.mkdir(icons, { recursive: true });
   const original = path.join(icons, 'a.original.png');
   await actual.writeFile(original, png);
