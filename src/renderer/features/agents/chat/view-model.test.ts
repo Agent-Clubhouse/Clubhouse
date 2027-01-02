@@ -7,6 +7,7 @@ import {
   agentMessagesToName,
   argSummary,
   buildStreamBlocks,
+  deriveChatStreamModel,
   FAILED_OUTPUT_OPEN_LINES,
   groupCopyText,
   groupLabel,
@@ -573,5 +574,129 @@ describe('chat reading rules (#2664)', () => {
     expect(lastOutputLine(gap)).toBe('');
     expect(lastOutputLine(' error  ')).toBe(' error  ');
     expect(lastOutputLine('prefix\n'.repeat(50_000) + 'end  \n' + gap)).toBe('end  ');
+  });
+});
+
+describe('deriveChatStreamModel incremental tail streaming', () => {
+  const awaiting = new Set<string>();
+  const emptyCommands: ReadonlyArray<{ name: string }> = [];
+
+  function expectSameModel(a: ReturnType<typeof deriveChatStreamModel>, b: ReturnType<typeof deriveChatStreamModel>) {
+    expect(a.blocks).toEqual(b.blocks);
+    expect(a.stops).toEqual(b.stops);
+    expect([...a.commandOutput]).toEqual([...b.commandOutput]);
+    expect([...a.named]).toEqual([...b.named]);
+    expect([...a.turnNumbers.entries()]).toEqual([...b.turnNumbers.entries()]);
+    expect(a.recovery.actionableId).toBe(b.recovery.actionableId);
+    expect([...a.recovery.hidden]).toEqual([...b.recovery.hidden]);
+  }
+
+  it('matches fresh derivation across streaming chunks, stop transitions, and completion while reusing prefix structures', () => {
+    const prof = PROFILES.claude;
+    const f = new ChatFixture();
+    f.start(prof.driver, prof.provider, prof.capabilities);
+    f.prompt('t1', 'First question');
+    f.tool('t1', { toolCallId: 'read-1', kind: 'read', title: 'Read', status: 'completed', content: [] });
+    f.tool('t1', { toolCallId: 'read-2', kind: 'read', title: 'Read', status: 'completed', content: [] });
+    f.say('t1', 'm1', 'First answer');
+    f.end('t1', { stopReason: 'end_turn', durationMs: 1000 });
+    f.prompt('t2', 'Second question');
+    f.emit('agent_message_chunk', { messageId: 'm2', text: '   ' }, { turnId: 't2' });
+    const state = foldChatEvents(undefined, FIXTURE_AGENT_ID, f.events);
+
+    const baseInput = {
+      items: state.items,
+      subagents: state.subagents,
+      capabilities: state.capabilities,
+      rich: false,
+      awaiting,
+      commands: emptyCommands,
+    };
+    const m0 = deriveChatStreamModel(null, baseInput);
+
+    // Transition from whitespace-only (not a nav stop) to real text (becomes a nav stop).
+    const items1 = state.items.slice();
+    const last0 = items1[items1.length - 1] as AgentMessageItem;
+    items1[items1.length - 1] = { ...last0, text: 'Hello' };
+    const m1 = deriveChatStreamModel(m0, { ...baseInput, items: items1 });
+    expectSameModel(m1, deriveChatStreamModel(null, { ...baseInput, items: items1 }));
+    expect(m1.recovery).toBe(m0.recovery);
+    expect(m1.named).toBe(m0.named);
+    expect(m1.turnNumbers).toBe(m0.turnNumbers);
+    expect(m1.commandOutput).toBe(m0.commandOutput);
+    expect(m1.stops).not.toBe(m0.stops);
+
+    // Further text growth keeps stops, named, turnNumbers, recovery, and commandOutput references identical.
+    const items2 = items1.slice();
+    items2[items2.length - 1] = { ...(items2[items2.length - 1] as AgentMessageItem), text: 'Hello world', streaming: false };
+    const m2 = deriveChatStreamModel(m1, { ...baseInput, items: items2 });
+    expectSameModel(m2, deriveChatStreamModel(null, { ...baseInput, items: items2 }));
+    expect(m2.stops).toBe(m1.stops);
+    expect(m2.named).toBe(m1.named);
+    expect(m2.turnNumbers).toBe(m1.turnNumbers);
+    expect(m2.recovery).toBe(m1.recovery);
+    expect(m2.commandOutput).toBe(m1.commandOutput);
+  });
+
+  it('updates commandOutput incrementally when a streaming reply after a slash command becomes preformatted', () => {
+    const prof = PROFILES.claude;
+    const f = new ChatFixture();
+    f.start(prof.driver, prof.provider, prof.capabilities);
+    f.prompt('t1', '/status');
+    f.think('t1', 'th1', 'Checking status', 100);
+    f.emit('agent_message_chunk', { messageId: 'm1', text: 'Name   Value' }, { turnId: 't1' });
+    const state = foldChatEvents(undefined, FIXTURE_AGENT_ID, f.events);
+    const commands = [{ name: 'status' }];
+    const baseInput = {
+      items: state.items,
+      subagents: state.subagents,
+      capabilities: state.capabilities,
+      rich: false,
+      awaiting,
+      commands,
+    };
+
+    const m0 = deriveChatStreamModel(null, baseInput);
+    expect(m0.commandOutput.size).toBe(0);
+
+    // Second line arrives with aligned columns -> enters commandOutput.
+    const items1 = state.items.slice();
+    const last = items1[items1.length - 1] as AgentMessageItem;
+    items1[items1.length - 1] = { ...last, text: 'Name   Value\nCPU    12%' };
+    const m1 = deriveChatStreamModel(m0, { ...baseInput, items: items1 });
+    expectSameModel(m1, deriveChatStreamModel(null, { ...baseInput, items: items1 }));
+    expect(m1.commandOutput.has(last.id)).toBe(true);
+
+    // Code fence arrives -> no longer preformatted -> leaves commandOutput.
+    const items2 = items1.slice();
+    items2[items2.length - 1] = { ...last, text: 'Name   Value\nCPU    12%\n```sh\nok\n```' };
+    const m2 = deriveChatStreamModel(m1, { ...baseInput, items: items2 });
+    expectSameModel(m2, deriveChatStreamModel(null, { ...baseInput, items: items2 }));
+    expect(m2.commandOutput.has(last.id)).toBe(false);
+  });
+
+  it('rebuilds fully when an earlier item changes or a new item is appended', () => {
+    const prof = PROFILES.claude;
+    const f = new ChatFixture();
+    f.start(prof.driver, prof.provider, prof.capabilities);
+    f.prompt('t1', 'Start');
+    f.say('t1', 'm1', 'First');
+    f.emit('agent_message_chunk', { messageId: 'm2', text: 'Second' }, { turnId: 't1' });
+    const state = foldChatEvents(undefined, FIXTURE_AGENT_ID, f.events);
+    const baseInput = {
+      items: state.items,
+      subagents: state.subagents,
+      capabilities: state.capabilities,
+      rich: false,
+      awaiting,
+      commands: emptyCommands,
+    };
+
+    const m0 = deriveChatStreamModel(null, baseInput);
+    const mutatedEarlier = state.items.slice();
+    mutatedEarlier[1] = { ...(mutatedEarlier[1] as AgentMessageItem), text: 'First edited' };
+    const m1 = deriveChatStreamModel(m0, { ...baseInput, items: mutatedEarlier });
+    expectSameModel(m1, deriveChatStreamModel(null, { ...baseInput, items: mutatedEarlier }));
+    expect((m1.blocks[1] as { item: AgentMessageItem }).item.text).toBe('First edited');
   });
 });

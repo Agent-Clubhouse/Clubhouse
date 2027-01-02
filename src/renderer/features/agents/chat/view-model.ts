@@ -61,6 +61,8 @@ export interface StreamBlockOptions {
   mediaVisible?: boolean;
   /** Tool calls with a permission request still open: these stay out of a group. */
   awaitingApproval?: ReadonlySet<string>;
+  /** Precomputed recovery-notice scan, so callers that also inspect it avoid scanning twice. */
+  recovery?: ReturnType<typeof dispatcherRecoveryNotices>;
 }
 
 /**
@@ -97,7 +99,7 @@ function groupRole(item: ChatItem, opts: StreamBlockOptions): 'counted' | 'carri
  */
 export function buildStreamBlocks(state: Pick<ChatViewState, 'items' | 'subagents' | 'capabilities'>, opts: StreamBlockOptions = {}): StreamBlock[] {
   const { subagents } = state;
-  const recovery = dispatcherRecoveryNotices(state.items);
+  const recovery = opts.recovery ?? dispatcherRecoveryNotices(state.items);
   const items = recovery.hidden.size ? state.items.filter((item) => !recovery.hidden.has(item.id)) : state.items;
   const nestSubagents = state.capabilities?.subagents === 'full';
 
@@ -678,6 +680,132 @@ export function commandOutputIds(items: ChatItem[], commands: ReadonlyArray<{ na
     }
   }
   return ids;
+}
+
+export interface ChatStreamModelInput {
+  items: ChatItem[];
+  subagents: ChatViewState['subagents'];
+  capabilities: ChatCapabilities | null;
+  rich: boolean;
+  awaiting: ReadonlySet<string>;
+  commands: ReadonlyArray<{ name: string }>;
+}
+
+export interface ChatStreamModel {
+  readonly input: ChatStreamModelInput;
+  readonly recovery: ReturnType<typeof dispatcherRecoveryNotices>;
+  readonly blocks: StreamBlock[];
+  readonly stops: number[];
+  readonly commandOutput: Set<string>;
+  readonly named: Set<string>;
+  readonly turnNumbers: Map<string, number>;
+}
+
+function isTailAfterSlashCommand(items: readonly ChatItem[], commands: ReadonlyArray<{ name: string }>): boolean {
+  if (commands.length === 0) return false;
+  for (let i = items.length - 2; i >= 0; i--) {
+    const cur = items[i];
+    if (cur.kind === 'user_message') {
+      return !cur.routed?.some(isHumanArtifactPart) && slashCommandOf(cur.text, commands) !== null;
+    }
+    if ('subagentId' in cur && cur.subagentId) continue;
+    if (cur.kind === 'thought') continue;
+    return false;
+  }
+  return false;
+}
+
+function canReuseTailUpdate(prev: ChatStreamModel, input: ChatStreamModelInput): boolean {
+  const p = prev.input;
+  if (
+    p.subagents !== input.subagents
+    || p.capabilities !== input.capabilities
+    || p.rich !== input.rich
+    || p.awaiting !== input.awaiting
+    || p.commands !== input.commands
+  ) return false;
+  const n = input.items.length;
+  if (n === 0 || p.items.length !== n) return false;
+  const lastIdx = n - 1;
+  const prevLast = p.items[lastIdx];
+  const nextLast = input.items[lastIdx];
+  if (prevLast === nextLast) {
+    for (let i = lastIdx - 1; i >= 0; i--) {
+      if (p.items[i] !== input.items[i]) return false;
+    }
+    return true;
+  }
+  if (prevLast.kind !== 'agent_message' || nextLast.kind !== 'agent_message') return false;
+  if (prevLast.id !== nextLast.id || prevLast.subagentId !== nextLast.subagentId || prevLast.ts !== nextLast.ts) return false;
+  if (!(prevLast.text || prevLast.streaming) || !(nextLast.text || nextLast.streaming)) return false;
+  if (input.capabilities?.subagents === 'full' && nextLast.subagentId && nextLast.subagentId in input.subagents) return false;
+  const prevLastBlock = prev.blocks[prev.blocks.length - 1];
+  if (!prevLastBlock || prevLastBlock.type !== 'item' || prevLastBlock.item !== prevLast) return false;
+  for (let i = lastIdx - 1; i >= 0; i--) {
+    if (p.items[i] !== input.items[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * Derive all transcript-level view structures in one pass, reusing prefix work
+ * when only the tail streaming agent message changed.
+ */
+export function deriveChatStreamModel(prev: ChatStreamModel | null, input: ChatStreamModelInput): ChatStreamModel {
+  if (prev && canReuseTailUpdate(prev, input)) {
+    const lastIdx = input.items.length - 1;
+    const prevLast = prev.input.items[lastIdx];
+    const nextLast = input.items[lastIdx];
+    if (prevLast === nextLast) return { ...prev, input };
+
+    const prevLastBlock = prev.blocks[prev.blocks.length - 1];
+    const nextLastBlock: ItemBlock = { type: 'item', key: nextLast.id, item: nextLast };
+    const blocks = prev.blocks.slice();
+    blocks[blocks.length - 1] = nextLastBlock;
+
+    const wasStop = isNavigationStop(prevLastBlock);
+    const nowStop = isNavigationStop(nextLastBlock);
+    const stops = wasStop === nowStop
+      ? prev.stops
+      : nowStop
+        ? [...prev.stops, blocks.length - 1]
+        : prev.stops.slice(0, -1);
+
+    let commandOutput = prev.commandOutput;
+    if (nextLast.kind === 'agent_message' && !nextLast.subagentId && isTailAfterSlashCommand(input.items, input.commands)) {
+      const shouldInclude = looksPreformatted(nextLast.text);
+      if (shouldInclude !== prev.commandOutput.has(nextLast.id)) {
+        commandOutput = new Set(prev.commandOutput);
+        if (shouldInclude) commandOutput.add(nextLast.id);
+        else commandOutput.delete(nextLast.id);
+      }
+    }
+
+    return {
+      input,
+      recovery: prev.recovery,
+      blocks,
+      stops,
+      commandOutput,
+      named: prev.named,
+      turnNumbers: prev.turnNumbers,
+    };
+  }
+
+  const recovery = dispatcherRecoveryNotices(input.items);
+  const blocks = buildStreamBlocks(
+    { items: input.items, subagents: input.subagents, capabilities: input.capabilities },
+    { mediaVisible: input.rich, awaitingApproval: input.awaiting, recovery },
+  );
+  const stops = blocks.flatMap((b, i) => (isNavigationStop(b) ? [i] : []));
+  const commandOutput = commandOutputIds(input.items, input.commands);
+  const named = agentMessagesToName(input.items);
+  const turnNumbers = new Map<string, number>();
+  let turn = 0;
+  for (const item of input.items) {
+    if (item.kind === 'turn_end') turnNumbers.set(item.id, ++turn);
+  }
+  return { input, recovery, blocks, stops, commandOutput, named, turnNumbers };
 }
 
 // ── Formatting ──────────────────────────────────────────────────────────────
