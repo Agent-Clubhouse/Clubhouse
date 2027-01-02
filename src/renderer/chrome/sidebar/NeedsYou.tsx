@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { useUIStore } from '../../stores/uiStore';
 import { GrantRequestList } from '../../features/agents/GrantRequestList';
 import { useAppGrantRequests } from './useNeedsAttention';
@@ -12,7 +13,7 @@ import { StatusDot } from '../../features/agents/agent-status';
  * Pinned list of agents waiting on the user (docs/chrome-redesign-spec.md §2).
  * Hidden when empty. Each row gets a second line saying what is being asked.
  */
-export function NeedsYou({ items, projectNames, activeAgentId, onSelectItem }: {
+export const NeedsYou = memo(function NeedsYou({ items, projectNames, activeAgentId, onSelectItem }: {
   items: NeedsAttentionItem[];
   projectNames: Record<string, string>;
   activeAgentId: string | null;
@@ -80,14 +81,14 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelectItem }: {
       </div>
     </section>
   );
-}
+});
 
 /**
  * The 30px form of Needs you, used while Settings or Help fills the
  * sidebar, so blocked agents stay visible (spec §2). Clicking it opens the
  * first waiting agent.
  */
-export function NeedsYouStrip({ items, onSelectItem }: {
+export const NeedsYouStrip = memo(function NeedsYouStrip({ items, onSelectItem }: {
   items: NeedsAttentionItem[];
   onSelectItem: (item: NeedsAttentionItem) => void;
 }) {
@@ -111,4 +112,4 @@ export function NeedsYouStrip({ items, onSelectItem }: {
       </button>
     </div>
   );
-}
+});

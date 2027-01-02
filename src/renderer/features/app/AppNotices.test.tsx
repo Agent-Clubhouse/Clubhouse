@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { useUpdateStore } from '../../stores/updateStore';
 import { useUIStore } from '../../stores/uiStore';
 import type { ImportStatus } from '../../../shared/project-import';
 import { AppNotices, CollapsedSidebarNotices } from './AppNotices';
+import { useResumeBannerSessions } from './ResumeBanner';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { useChromeStore } from '../../chrome/chromeStore';
 import { useAgentStore } from '../../stores/agentStore';
@@ -219,5 +220,30 @@ describe('AppNotices', () => {
       expect(spawnAgent).not.toHaveBeenCalled();
       expect(useAgentStore.getState().resumingAgents).toEqual({});
     });
+  });
+
+  it('useResumeBannerSessions skips agent and dispatcher store updates when no sessions are resuming', () => {
+    let renders = 0;
+    function Probe(): null {
+      renders++;
+      useResumeBannerSessions();
+      return null;
+    }
+    render(<Probe />);
+    renders = 0;
+
+    act(() => {
+      useAgentStore.setState({
+        agents: { a1: { id: 'a1', projectId: 'p1', name: 'A1', kind: 'durable', status: 'running', color: 'indigo' } },
+      });
+      useDispatcherStore.setState({ state: { ...DISPATCHER_OFF, config: { ...DISPATCHER_OFF.config, name: 'Nova' } } });
+    });
+    expect(renders).toBe(0);
+
+    // Once a session begins resuming, live updates are reflected immediately
+    act(() => {
+      useAgentStore.setState({ resumingAgents: { a1: 'resuming' } });
+    });
+    expect(renders).toBe(1);
   });
 });
