@@ -8,6 +8,7 @@ import { type AgentDetailedStatus, ANNEX_PROTOCOL_VERSION } from '../../shared/t
 import type { SnapshotTrigger } from '../telemetry/annex-telemetry';
 import { detectWindowsPty } from '../util/windows-pty';
 import { observationProjectPaths } from './annex-agent-observation';
+import { listArtifactPresentations } from './agent-artifact-presentations';
 import { getDetailedStatus, isAgentRunning, lastActivityAt } from './annex-agent-status';
 import { boundToolInput } from './annex-chat-bounds';
 import * as eventReplay from './annex-event-replay';
@@ -165,6 +166,7 @@ export function assembleSnapshot(sources: AssembledSources): BuiltSnapshot {
       : null,
     // Other computers' Dispatchers (#3349), read-only; `dispatcher:presence` sends it again on a change.
     dispatcherPresence: getDispatcherPresence(),
+    artifactPresentations: listArtifactPresentations(),
   } };
 }
 

@@ -134,6 +134,11 @@ describe('resume negotiation', () => {
         commentReplyPath: '/api/v1/mobile/agent-artifacts/{artifactId}/comments/{threadId}/replies',
         mentionTargetsPath: '/api/v1/mobile/agent-artifacts/mention-targets',
         wsEvent: 'agent-artifact:changed',
+        presentation: {
+          version: 1,
+          snapshotField: 'artifactPresentations',
+          event: 'agent-artifact:presented',
+        },
         caps: { snapshotBytes: 33554432, files: 500, pathBytes: 240, keyBytes: 256, valueBytes: 262144, envelopeBytes: 524288, storeBytes: 5242880, keys: 1024 },
       },
     }));

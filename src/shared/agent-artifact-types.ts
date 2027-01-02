@@ -147,6 +147,25 @@ export interface AgentArtifactConsent { enabled: boolean; version: number; discl
 export interface AgentArtifactStorageRow extends AgentArtifactIdentity { snapshotBytes: number; dataBytes: number; commentBytes: number; draftBytes?: number; versions: number[]; clearGeneration: number }
 export interface AgentArtifactsCapability { version: 1; snapshot: boolean; data: boolean; subscribe: boolean; caps: typeof AGENT_ARTIFACT_CAPS }
 export interface AgentArtifactChunk { version: 1; transfer: string; entry: number; offset: number; bytes: string; done: boolean }
+
+export const AGENT_ARTIFACT_PRESENTED_EVENT = 'agent-artifact:presented';
+
+/** An active agent-issued artifact presentation shown to paired clients. */
+export interface AgentArtifactPresentation {
+  agentId: string;
+  projectId: string;
+  presentationId: string;
+  artifactId: string;
+  ownerAgentId: string;
+  ownerProjectId: string;
+  version: number | null;
+  title: string;
+  presentedAt: number; // epoch ms
+}
+
+export type AgentArtifactPresentationEvent =
+  | ({ action: 'presented' } & AgentArtifactPresentation)
+  | { action: 'closed' | 'dismissed'; agentId: string; projectId: string; presentationId: string };
 export interface AgentArtifactApi {
   /** With 'dispatcher', only what the Dispatcher's chat may open: its own and connected agents' artifacts. */
   list(audience?: 'dispatcher'): Promise<AgentArtifactMetadata[]>;

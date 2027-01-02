@@ -99,6 +99,38 @@ describe('helperRouting.update parsing (#2671)', () => {
   });
 });
 
+describe('agent.artifactPresentation.dismiss parsing', () => {
+  const base = {
+    version: 1,
+    commandId: 'c1',
+    epoch: 'e',
+    type: 'agent.artifactPresentation.dismiss',
+    agentId: 'agent-1',
+    presentationId: 'pres-1',
+  };
+
+  it('accepts valid bounded agentId and presentationId', () => {
+    expect(parseMobileCommand(base)).toEqual(base);
+    expect(parseMobileCommand({ ...base, agentId: 'a'.repeat(256), presentationId: 'p'.repeat(256) })).toMatchObject({
+      type: 'agent.artifactPresentation.dismiss',
+    });
+  });
+
+  it.each([
+    [{ agentId: '' }],
+    [{ agentId: 'a'.repeat(257) }],
+    [{ agentId: undefined }],
+    [{ agentId: 123 }],
+    [{ presentationId: '' }],
+    [{ presentationId: 'p'.repeat(257) }],
+    [{ presentationId: undefined }],
+    [{ presentationId: null }],
+    [{ extra: true }],
+  ])('refuses invalid fields %j', (fields) => {
+    expect(() => parseMobileCommand({ ...base, ...fields })).toThrow(MobileControlError);
+  });
+});
+
 describe('mobile command receipts', () => {
   it('fails closed without a paired certificate principal', async () => {
     const service = new MobileCommandService(); const run = vi.fn();

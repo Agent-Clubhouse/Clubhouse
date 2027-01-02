@@ -11,7 +11,7 @@ describe('mobile-control wire contract constants', () => {
     expect(MOBILE_PROTOCOL_VERSION).toBe(1);
   });
 
-  it('declares the exact set of 36 unique mobile command types', () => {
+  it('declares the exact set of 37 unique mobile command types', () => {
     expect(new Set(MOBILE_COMMAND_TYPES).size).toBe(MOBILE_COMMAND_TYPES.length);
     expect(MOBILE_COMMAND_TYPES).toEqual([
       'chat.send', 'chat.interrupt', 'chat.permission', 'chat.question', 'chat.queue.remove',
@@ -23,6 +23,7 @@ describe('mobile-control wire contract constants', () => {
       'dispatcher.setModels', 'dispatcher.clearChat', 'dispatcher.forgetEverything',
       'app.update.check', 'app.update.request', 'app.update.cancel',
       'handoff.offer', 'handoff.respond', 'handoff.cancel', 'group.create',
+      'agent.artifactPresentation.dismiss',
     ]);
   });
 

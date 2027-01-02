@@ -1,0 +1,79 @@
+{
+  "cases": [
+    {
+      "name": "accepted",
+      "request": {
+        "agentId": "durable_chat",
+        "commandId": "artifact-presentation-dismiss-accepted",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "presentationId": "pres_fixture_1",
+        "type": "agent.artifactPresentation.dismiss",
+        "version": 1
+      },
+      "response": {
+        "body": {
+          "commandId": "artifact-presentation-dismiss-accepted",
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "result": {
+            "agentId": "durable_chat",
+            "dismissed": true,
+            "presentationId": "pres_fixture_1"
+          },
+          "status": "completed",
+          "version": 1
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "accepted already dismissed",
+      "request": {
+        "agentId": "durable_chat",
+        "commandId": "artifact-presentation-dismiss-idempotent",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "presentationId": "pres_fixture_1",
+        "type": "agent.artifactPresentation.dismiss",
+        "version": 1
+      },
+      "response": {
+        "body": {
+          "commandId": "artifact-presentation-dismiss-idempotent",
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "result": {
+            "agentId": "durable_chat",
+            "dismissed": false,
+            "presentationId": "pres_fixture_1"
+          },
+          "status": "completed",
+          "version": 1
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "agent_not_found",
+      "request": {
+        "agentId": "missing",
+        "commandId": "artifact-presentation-dismiss-not-found",
+        "epoch": "00000000-0000-4000-8000-000000000001",
+        "presentationId": "pres_fixture_1",
+        "type": "agent.artifactPresentation.dismiss",
+        "version": 1
+      },
+      "response": {
+        "body": {
+          "commandId": "artifact-presentation-dismiss-not-found",
+          "epoch": "00000000-0000-4000-8000-000000000001",
+          "error": {
+            "code": "agent_not_found",
+            "message": "agent_not_found"
+          },
+          "status": "rejected",
+          "version": 1
+        },
+        "status": 404
+      }
+    }
+  ],
+  "type": "agent.artifactPresentation.dismiss"
+}

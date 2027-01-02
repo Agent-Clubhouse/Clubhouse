@@ -1,5 +1,6 @@
 /** Passing on what happens in the app to connected computers and phones. */
 import { APP_UPDATE_CHANGED_EVENT } from '../../shared/app-update';
+import { AGENT_ARTIFACT_PRESENTED_EVENT } from '../../shared/agent-artifact-types';
 import type { ChatEvent, ChatSessionState } from '../../shared/chat';
 import { BULLETIN_CHANGED_EVENT } from '../../shared/group-change-events';
 import { IPC } from '../../shared/ipc-channels';
@@ -7,6 +8,13 @@ import type { CanvasMutation } from '../../shared/types';
 import { chatEventTraceparent } from '../telemetry/chat-trace-context';
 import { onWindowBroadcast } from '../util/ipc-broadcast';
 import { onAgentArtifactChange } from './agent-artifact/change-signal';
+import {
+  closeArtifactPresentationsForArtifact,
+  closeArtifactPresentationsForDispatcher,
+  notifyAgentAuthChangeForPresentations,
+  notifyDispatcherPresentationRevalidation,
+  onArtifactPresentationChange,
+} from './agent-artifact-presentations';
 import { agentRegistry } from './agent-registry';
 import { getAgentRuntime, onChatEvent } from './agent-runtime';
 import { findProjectById } from './annex-agent-lookup';
@@ -142,10 +150,22 @@ export function forwardAppEvents(): void {
   // Subscribe to event bus (clean up any stale listeners first)
   unsubscribeEventBus();
   annexEventBus.setActive(true);
-  eventSubscriptions.push(onAgentArtifactChange(payload => broadcastWs({ type: 'agent-artifact:changed', payload }, pairedAudience())));
+  eventSubscriptions.push(onAgentArtifactChange(payload => {
+    if (payload.action === 'deleted' || payload.action === 'cleared') {
+      closeArtifactPresentationsForArtifact(payload.artifactId);
+    }
+    broadcastWs({ type: 'agent-artifact:changed', payload }, pairedAudience());
+  }));
+  eventSubscriptions.push(onArtifactPresentationChange(event => {
+    broadcastAndBuffer(AGENT_ARTIFACT_PRESENTED_EVENT, event, undefined, pairedAudience());
+  }));
   // The same notices reach every connected peer, including phones. No approval
   // is answered here; this is presentation only.
   eventSubscriptions.push(onWindowBroadcast((channel, args) => {
+    if (channel === IPC.AGENT.CONFIGS_CHANGED) {
+      notifyDispatcherPresentationRevalidation();
+      return;
+    }
     if (channel === IPC.APP.NOTICE) {
       const notice = args[0] as import('../../shared/one-time-notices').AppNotice;
       if (notice.action?.type === 'action') {
@@ -174,6 +194,7 @@ export function forwardAppEvents(): void {
     }
   }));
   eventSubscriptions.push(agentRegistry.onAuthChange(agentId => {
+    notifyAgentAuthChangeForPresentations(agentId);
     if (hasObservationAudience() && observationDurablePath(agentId)) { observePtyAgent(agentId); pushAgentObservation(agentId); broadcastSnapshotRefresh(); }
   }));
 
@@ -289,6 +310,7 @@ export function forwardAppEvents(): void {
   // A project's name, color or image, wherever it changed, or one added or removed. A burst is one snapshot.
   const projectsChanged = pendingCall(() => { if (refreshHasReader()) scheduleSnapshotRefresh(); });
   eventSubscriptions.push(projectStore.onProjectsChanged(() => {
+    notifyDispatcherPresentationRevalidation();
     noteProjectChange(true);
     projectsChanged.start(PROJECTS_CHANGED_DEBOUNCE_MS);
   }));
@@ -317,6 +339,11 @@ export function forwardAppEvents(): void {
     if (stateChanged) broadcastSnapshotRefresh();
   }));
   eventSubscriptions.push(onDispatcherChanged((state) => {
+    if (!state.enabled) {
+      closeArtifactPresentationsForDispatcher(state.chatAgentId);
+    } else {
+      notifyDispatcherPresentationRevalidation();
+    }
     const change = dispatcherChangedPayload(state);
     const key = JSON.stringify(change);
     if (key !== lastDispatcherChange) {

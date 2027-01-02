@@ -24,6 +24,7 @@ const store = vi.hoisted(() => ({
 const services = vi.hoisted(() => ({
   grantRequestPlaces: vi.fn(), runGrantCommand: vi.fn(), runHelperCommand: vi.fn(), runHelperRoutingUpdate: vi.fn(),
   runMobileGroupCreate: vi.fn(), runMobileHandoff: vi.fn(), checkAppUpdate: vi.fn(), requestAppUpdate: vi.fn(), cancelAppUpdate: vi.fn(),
+  dismissArtifactPresentation: vi.fn(), getArtifactPresentation: vi.fn(),
 }));
 
 vi.mock('./mobile-control', async importOriginal => ({
@@ -57,6 +58,7 @@ vi.mock('./mobile-helper-routing', () => services);
 vi.mock('./mobile-group-create', () => services);
 vi.mock('./mobile-handoffs', () => services);
 vi.mock('./app-update-request', () => services);
+vi.mock('./agent-artifact-presentations', () => services);
 
 const deps = {
   mobileCommands: { epoch: 'server' }, mobileStarts: { saved: vi.fn(), quick: vi.fn(), cancel: vi.fn() },
@@ -476,5 +478,41 @@ describe('delegated command scopes', () => {
     expect(dispatcher.setDispatcherEnabledFromPhone).toHaveBeenCalledWith(false, authorize);
     expect(dispatcher.clearDispatcherChatFromPhone).toHaveBeenCalledWith('chat', 'phone', authorize);
     expect(dispatcher.forgetDispatcherFromPhone).toHaveBeenCalledWith('all', 'phone', authorize);
+  });
+
+  it('dismisses artifact presentations for durable, quick, and active Dispatcher agents and enforces authorization', async () => {
+    services.dismissArtifactPresentation.mockReturnValueOnce(true);
+    await expect(run({
+      type: 'agent.artifactPresentation.dismiss',
+      agentId: 'a',
+      presentationId: 'pres-1',
+    })).resolves.toEqual({ agentId: 'a', presentationId: 'pres-1', dismissed: true });
+    expect(dispatcher.assertDispatcherCommand).toHaveBeenCalledWith('agent.artifactPresentation.dismiss', 'a');
+    expect(services.dismissArtifactPresentation).toHaveBeenCalledWith('a', 'pres-1');
+
+    // Idempotent when already dismissed or stale presentationId
+    services.dismissArtifactPresentation.mockReturnValueOnce(false);
+    await expect(run({
+      type: 'agent.artifactPresentation.dismiss',
+      agentId: 'a',
+      presentationId: 'pres-stale',
+    })).resolves.toEqual({ agentId: 'a', presentationId: 'pres-stale', dismissed: false });
+
+    // Unknown agent with no active presentation returns 404 agent_not_found
+    deps.findMobileAgent.mockResolvedValueOnce(null);
+    services.getArtifactPresentation.mockReturnValueOnce(undefined);
+    await expect(run({
+      type: 'agent.artifactPresentation.dismiss',
+      agentId: 'unknown',
+      presentationId: 'pres-1',
+    })).rejects.toMatchObject({ code: 'agent_not_found', statusCode: 404 });
+
+    // Revoked caller after lookup does not dismiss
+    deps.findMobileAgent.mockImplementationOnce(async () => { authorize.mockImplementation(revoke); return durable; });
+    await expect(run({
+      type: 'agent.artifactPresentation.dismiss',
+      agentId: 'a',
+      presentationId: 'pres-1',
+    })).rejects.toThrow('revoked');
   });
 });

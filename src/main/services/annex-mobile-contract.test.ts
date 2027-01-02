@@ -930,6 +930,7 @@ import { MOBILE_COMMAND_TYPES } from '../../shared/mobile-control';
 import { CHAT_EVENT_TYPES, type ChatEvent } from '../../shared/chat';
 import { annexPtyHost } from '../../shared/annex-pty';
 import { AgentWorkClosedError } from './launch-gate';
+import { recordArtifactPresentation, resetArtifactPresentationsForTesting } from './agent-artifact-presentations';
 
 // ── Fixture output ───────────────────────────────────────────────────────────
 
@@ -5051,6 +5052,37 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       return value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalize(v, k)])) : value;
     };
     fixtures.set('paired-computer-controls-v1.json', normalize({ note: 'Real pinned-mTLS handlers, host-operation engines, helper protocols and skill staging; native source/apply/session/runtime/Details leaves are synthetic. Opaque revisions/admissions normalized consistently; skill-stage expiresInMs is fixed at an illustrative 300000 (clients use the actual response expiry). No live device or native save proof. Human review/Save remains required; read or admission is not a write.', declarations: MOBILE_PAIRED_CONTROLS, cases }));
+  });
+
+  it('records artifact presentation dismiss command cases', async () => {
+    resetWorld();
+    recordArtifactPresentation({
+      agentId: 'durable_chat',
+      projectId: 'proj_app',
+      presentationId: 'pres_fixture_1',
+      artifactId: 'art_fixture_1',
+      ownerAgentId: 'durable_chat',
+      ownerProjectId: 'proj_app',
+      version: 1,
+      title: 'Release plan',
+      presentedAt: NOW,
+    });
+    await command(
+      'accepted',
+      { type: 'agent.artifactPresentation.dismiss', agentId: 'durable_chat', presentationId: 'pres_fixture_1' },
+      { commandId: 'artifact-presentation-dismiss-accepted' },
+    );
+    await command(
+      'accepted already dismissed',
+      { type: 'agent.artifactPresentation.dismiss', agentId: 'durable_chat', presentationId: 'pres_fixture_1' },
+      { commandId: 'artifact-presentation-dismiss-idempotent' },
+    );
+    await command(
+      'agent_not_found',
+      { type: 'agent.artifactPresentation.dismiss', agentId: 'missing', presentationId: 'pres_fixture_1' },
+      { commandId: 'artifact-presentation-dismiss-not-found' },
+    );
+    resetArtifactPresentationsForTesting({ keepListeners: true });
   });
 
   it('every command type has a truthful request and receipt', () => {

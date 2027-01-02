@@ -1,4 +1,5 @@
 import type { AnnexClientInfo } from './annex-client-info';
+export type { AgentArtifactPresentation, AgentArtifactPresentationEvent } from './agent-artifact-types';
 import type { ExecutionPolicy } from './execution-policy';
 import type { AnnexProblem } from './annex-problems';
 
@@ -1607,6 +1608,8 @@ export interface SatelliteSnapshot {
   dispatcherPresence?: import('./dispatcher-presence').DispatcherPresenceSnapshot;
   /** Clubhouse permission requests waiting on a person there (#3205); a lead's chat lists a follower's (#3354). */
   grantRequests?: import('./mobile-control').MobileGrantRequest[];
+  /** Active agent-issued artifact presentations, at most one per presenting agent. */
+  artifactPresentations?: import('./agent-artifact-types').AgentArtifactPresentation[];
   /** Minimal host-only notices, sent only to authenticated desktop network members. Never sent to phones. */
   pendingGrantRequests?: import('./grant-requests').DesktopPendingGrantRequest[];
 }

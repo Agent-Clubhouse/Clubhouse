@@ -8626,6 +8626,11 @@
           "listPath": "/api/v1/mobile/agent-artifacts",
           "manifestPath": "/api/v1/mobile/agent-artifacts/{artifactId}/versions/{version}/manifest",
           "mentionTargetsPath": "/api/v1/mobile/agent-artifacts/mention-targets",
+          "presentation": {
+            "event": "agent-artifact:presented",
+            "snapshotField": "artifactPresentations",
+            "version": 1
+          },
           "version": 1,
           "wsEvent": "agent-artifact:changed"
         },
@@ -8786,7 +8791,8 @@
           "handoff.offer",
           "handoff.respond",
           "handoff.cancel",
-          "group.create"
+          "group.create",
+          "agent.artifactPresentation.dismiss"
         ],
         "compression": {
           "http": [

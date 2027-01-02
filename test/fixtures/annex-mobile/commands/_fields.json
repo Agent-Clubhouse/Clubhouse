@@ -6,6 +6,16 @@
     "type"
   ],
   "commands": {
+    "agent.artifactPresentation.dismiss": {
+      "fields": [
+        "agentId",
+        "presentationId"
+      ],
+      "required": [
+        "agentId",
+        "presentationId"
+      ]
+    },
     "agent.create": {
       "fields": [
         "managed",
