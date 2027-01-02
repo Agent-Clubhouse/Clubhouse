@@ -1,3 +1,4 @@
+import { isErrno } from '../../../shared/errno';
 import { replaceFile } from '../../util/atomic-file';
 /**
  * One-time removal of transcript folders left behind by agents that no longer
@@ -59,10 +60,6 @@ function markerPath(): string {
   return path.join(app.getPath('userData'), 'chat-transcript-cleanup.json');
 }
 
-function errorCode(error: unknown): string | undefined {
-  return (error as NodeJS.ErrnoException | null)?.code;
-}
-
 /**
  * Whether nothing is at `target`, below `from`. A link on the way that leads
  * nowhere, or anything that can't be checked, is not nothing.
@@ -76,7 +73,7 @@ async function isAbsent(from: string, target: string): Promise<boolean> {
       link = (await fsp.lstat(current)).isSymbolicLink();
     } catch (error) {
       // telemetry-exempt: only a missing entry is absent.
-      return errorCode(error) === 'ENOENT';
+      return isErrno(error, 'ENOENT');
     }
     if (link) {
       try {
@@ -105,7 +102,7 @@ export async function savedAgents(folder: string): Promise<{ ids: string[]; list
       raw = await fsp.readFile(primary, 'utf-8');
     } catch (error) {
       // telemetry-exempt: unreadable or ambiguous saved-agent evidence keeps transcripts intact.
-      if (errorCode(error) !== 'ENOENT') return undefined;
+      if (!isErrno(error, 'ENOENT')) return undefined;
       // No agents only when neither file is there: a backup without its
       // primary doesn't say who exists now.
       if (!await isAbsent(folder, primary) || !await isAbsent(folder, `${primary}.bak`)) return undefined;
@@ -139,7 +136,7 @@ async function existingAgents(): Promise<{ ids: Set<string>; quickWhole: boolean
     try { await fsp.lstat(folder); }
     catch (error) {
       // telemetry-exempt: a Dispatcher that was never set up has no folder.
-      if (errorCode(error) === 'ENOENT') continue;
+      if (isErrno(error, 'ENOENT')) continue;
       return { reason: 'Dispatcher agents unreadable' };
     }
     const saved = await savedAgents(folder);
@@ -284,7 +281,7 @@ export async function sweepOrphanChatTranscripts(): Promise<OrphanSweepResult> {
     return { status: 'already_done' };
   } catch (error) {
     // telemetry-exempt: only a missing record means it hasn't run.
-    if (errorCode(error) !== 'ENOENT') return { status: 'skipped', reason: 'completion record unreadable' };
+    if (!isErrno(error, 'ENOENT')) return { status: 'skipped', reason: 'completion record unreadable' };
   }
   let names: string[];
   try {
@@ -294,7 +291,7 @@ export async function sweepOrphanChatTranscripts(): Promise<OrphanSweepResult> {
       .filter((entry) => entry.isDirectory() && AGENT_FOLDER.test(entry.name)).map((entry) => entry.name);
   } catch (error) {
     // telemetry-exempt: no transcripts yet; anything else is retried next start.
-    return errorCode(error) === 'ENOENT' ? { status: 'nothing_to_check' } : { status: 'skipped', reason: 'transcript folder unreadable' };
+    return isErrno(error, 'ENOENT') ? { status: 'nothing_to_check' } : { status: 'skipped', reason: 'transcript folder unreadable' };
   }
   const existing = await existingAgents();
   if ('reason' in existing) {

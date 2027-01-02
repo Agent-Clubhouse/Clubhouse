@@ -1,6 +1,7 @@
 import { constants, type BigIntStats } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { isMissingFile } from '../../shared/errno';
 import { isHtmlFile, isHtmlPreviewMetadataPath, HTML_PREVIEW_COMPANION_DATA_BYTES, HTML_PREVIEW_LIMITS } from '../../shared/html-preview';
 import { ancestorStayedInPlace, sameExactFileIdentity } from '../util/exact-file-identity';
 
@@ -93,11 +94,6 @@ function isPrivate(privateRoots: ReadonlySet<string>, file: string): boolean {
   return false;
 }
 
-function missingDirectory(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException).code;
-  return code === 'ENOENT' || code === 'ENOTDIR';
-}
-
 async function recordPrivateRoot(names: Set<string>, directory: string): Promise<string | undefined> {
   names.add(comparableName(path.resolve(directory)));
   try {
@@ -106,7 +102,7 @@ async function recordPrivateRoot(names: Set<string>, directory: string): Promise
     return canonical;
   } catch (error) {
     // telemetry-exempt: missing optional private roots have no resolved target. Other errors fail closed.
-    if (!missingDirectory(error)) throw error;
+    if (!isMissingFile(error)) throw error;
   }
 }
 
@@ -125,7 +121,7 @@ async function privateRootNames(directories: readonly string[]): Promise<Readonl
       }
     } catch (error) {
       // telemetry-exempt: an optional plugin data directory may disappear during lookup.
-      if (!missingDirectory(error)) throw error;
+      if (!isMissingFile(error)) throw error;
     }
   }
   return names;

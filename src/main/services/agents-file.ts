@@ -1,11 +1,11 @@
 /** A project's `agents.json` and its backup: where they are, reading one whole, and what is checked and repaired in its records. */
-import { createHash } from 'crypto';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { isDisposedAgent, parentLinkErrorIn } from '../../shared/agent-helpers';
 import { helperAccessRequest } from '../../shared/orchestration-policy';
 import { isRecord } from '../../shared/records';
 import { DurableAgentConfig, HELPER_HANDOFF_HOWS, HelperHandoff, HelperHandoffHow } from '../../shared/types';
+import { sha256Hex } from '../util/hash';
 import { isMissingFileError } from '../util/missing-file';
 import { readStateFile } from '../util/state-file-backup';
 import { LANDING_COMMIT_PATTERN, SHA_PATTERN } from './agent-loss-checks';
@@ -247,7 +247,7 @@ export function mergeExternalAgents(
 }
 
 export function hashAgentsFile(raw: Buffer | string): string {
-  return createHash('sha256').update(raw).digest('hex');
+  return sha256Hex(raw);
 }
 
 /** agents.json's inode, size and mtime; 'missing' if it isn't there; null if that can't be told. */

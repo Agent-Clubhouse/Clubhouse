@@ -23,7 +23,8 @@ import { keyedSerialQueue } from '../../util/serial-queue';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { createHash, randomBytes } from 'crypto';
+import { randomBytes } from 'crypto';
+import { sha256Hex } from '../../util/hash';
 import { orIfMissing } from '../../util/missing-file';
 import { withMemoryWork } from './dispatcher-memory-gate';
 import { getDispatcherMemoryPath } from './dispatcher-paths';
@@ -313,7 +314,7 @@ async function writeAgentSection(agent: string, section: keyof AgentPage, text: 
  * address are in the page.
  */
 export function remoteDispatcherPageName(address: string): string {
-  return `peer-${createHash('sha256').update(address.toLowerCase()).digest('hex').slice(0, 16)}`;
+  return `peer-${sha256Hex(address.toLowerCase()).slice(0, 16)}`;
 }
 
 /** Write a remote Dispatcher's card from what its link says, titled by its label, keeping the notes. */
@@ -528,10 +529,6 @@ export function relativeMemoryPage(file: string, root: string = getDispatcherMem
   return path.relative(root, file).split(path.sep).join('/');
 }
 
-function hashMemory(text: string): string {
-  return createHash('sha256').update(text).digest('hex');
-}
-
 export async function readMemoryAccess(root?: string): Promise<Record<string, MemoryAccess>> {
   const text = await readIfExists(memoryAccessPath(root));
   if (text === null) return {};
@@ -660,7 +657,7 @@ async function observeMemoryPageNow(page: string, root: string, now: number): Pr
     const text = await readIfExists(path.join(root, page));
     if (text === null) return;
     const stat = await fsp.stat(path.join(root, page));
-    const stamp = { mtimeMs: stat.mtimeMs, hash: hashMemory(text) };
+    const stamp = { mtimeMs: stat.mtimeMs, hash: sha256Hex(text) };
     const entry = (await readMemoryAccess(root))[page];
     if (sameStamp(entry?.observed, stamp)) return;
     await rememberVersion(page, text, root, now);
@@ -713,7 +710,7 @@ async function memoryWriteNow(
     const now = Date.now();
     precondition?.check();
     const entry = (await readMemoryAccess(root))[relative];
-    const previousStamp = stat && previous !== null ? { mtimeMs: stat.mtimeMs, hash: hashMemory(previous) } : undefined;
+    const previousStamp = stat && previous !== null ? { mtimeMs: stat.mtimeMs, hash: sha256Hex(previous) } : undefined;
     const direct = previousStamp && !sameStamp(entry?.observed ?? entry?.lastClubhouseWrite, previousStamp);
     if (reason === 'agent tool' && kind.startsWith('agents/')) {
       const before = parseAgentPage(previous ?? '');
@@ -756,7 +753,7 @@ async function memoryWriteNow(
     }
     precondition?.check();
     const written = await fsp.stat(file);
-    const stamp = { mtimeMs: written.mtimeMs, hash: hashMemory(next) };
+    const stamp = { mtimeMs: written.mtimeMs, hash: sha256Hex(next) };
     await rememberVersion(relative, next, root, now + 1, precondition);
     await updateMemoryAccess(relative, (current) => ({
       ...current, lastWrite: now, lastWriter: reason === 'agent tool' ? reason : `clubhouse:${reason}`,

@@ -5,6 +5,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
 import { cleanInheritedEnv, cleanSpawnEnv } from '../util/shell';
+import { sha256Hex } from '../util/hash';
 import { readOnlyTextDiff } from '../../shared/read-only-diff';
 import type { RemoteChangedFile, RemoteChangesQuery, RemoteAgentChanges } from '../../shared/remote-agent-changes';
 import { REMOTE_CHANGES_PAGE_SIZE, remoteChangesDiffstat } from '../../shared/remote-agent-changes';
@@ -118,9 +119,8 @@ async function tree(root: string, ref: string, prefix?: string): Promise<Map<str
   }
   return entries;
 }
-const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const keyFor = (comparison: ReadOnlyComparison, file: string) =>
-  hash(Buffer.from(`${comparison.identity}\0${comparison.root}\0${comparison.from}\0${comparison.to ?? 'worktree'}${comparison.prefix ? `\0${comparison.prefix}` : ''}\0${file}`));
+  sha256Hex(Buffer.from(`${comparison.identity}\0${comparison.root}\0${comparison.from}\0${comparison.to ?? 'worktree'}${comparison.prefix ? `\0${comparison.prefix}` : ''}\0${file}`));
 // Two opaque endpoint tags keep the existing 64-hex query shape while binding
 // both names. Every lookup requires a unique destination AND source; these are
 // selection witnesses, never an authorization substitute.

@@ -19,6 +19,7 @@ import { readStateFile, readStateFileWithBackup, writeStateFileWithBackup } from
 import { ensureLocalExcludesOnce } from './local-excludes';
 import { validateCommandPrefix } from './command-prefix-validation';
 import { errorText } from '../../shared/error-text';
+import { errnoCode, isErrno } from '../../shared/errno';
 
 const LOG_NS = 'core:agent-settings';
 import { UnsupportedPermissionRulesError } from './permission-rules-error';
@@ -28,11 +29,6 @@ import { hasAsciiControl } from '../../shared/ascii-control';
 import { fillBuffer } from '../util/fill-buffer';
 import { keyedSerialQueue } from '../util/serial-queue';
 export { UnsupportedPermissionRulesError } from './permission-rules-error';
-
-/** Check whether an error is a filesystem "file not found" (ENOENT). */
-function isEnoent(err: unknown): boolean {
-  return (err as NodeJS.ErrnoException)?.code === 'ENOENT';
-}
 
 /**
  * Orchestrator convention paths used by settings functions.
@@ -95,8 +91,8 @@ async function parseMcpServers(filePath: string, scope: 'project' | 'global', st
     const servers = parsed.mcpServers;
     return mcpServerEntries(strict && servers !== undefined ? parseMcpJson(JSON.stringify({ mcpServers: servers })) : servers || {}, scope);
   } catch (err) {
-    if (strict && !isEnoent(err)) throw new Error('MCP configuration is unreadable.');
-    if (!isEnoent(err)) {
+    if (strict && !isErrno(err, 'ENOENT')) throw new Error('MCP configuration is unreadable.');
+    if (!isErrno(err, 'ENOENT')) {
       appLog(LOG_NS, 'warn', `Failed to parse MCP config from ${filePath}`, { meta: { error: errorText(err) } });
     }
     return [];
@@ -126,10 +122,6 @@ interface DirWitnessEntry {
 
 const WINDOWS_DRIVE_RE = /^[a-zA-Z]:/;
 const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
-
-function errCode(err: unknown): string {
-  return (err as NodeJS.ErrnoException)?.code ?? 'UNKNOWN';
-}
 
 export class InvalidEntryPathError extends Error {
   constructor(readonly kind: SafeEntryKind) {
@@ -194,7 +186,7 @@ async function entryAt(entryPath: string, kind: SafeEntryKind): Promise<BigIntSt
   try {
     return await fsp.lstat(entryPath, { bigint: true });
   } catch (err) {
-    if (isEnoent(err)) return null;
+    if (isErrno(err, 'ENOENT')) return null;
     throw invalidEntryPath(kind);
   }
 }
@@ -351,7 +343,7 @@ async function writeSafeEntryContent(
     try {
       await fsp.mkdir(next);
     } catch (err) {
-      if (errCode(err) !== 'EEXIST') throw invalidEntryPath(kind);
+      if (!isErrno(err, 'EEXIST')) throw invalidEntryPath(kind);
     }
     const created = await containedDirWitness(canonicalAncestor, next, kind);
     if (!created) throw invalidEntryPath(kind);
@@ -482,7 +474,7 @@ async function readSettings(projectPath: string, strict = false): Promise<Projec
     if (strict) {
       let backupExists = false;
       try { await fsp.stat(backupFile); backupExists = true; }
-      catch (backupError) { if (!isEnoent(backupError)) throw new Error('Project settings are unreadable.'); }
+      catch (backupError) { if (!isErrno(backupError, 'ENOENT')) throw new Error('Project settings are unreadable.'); }
       if (backupExists) throw new Error('Project settings need recovery before they can be displayed.');
     }
     return emptySettings;
@@ -636,8 +628,8 @@ export async function assertSafeExistingEntryTarget(
     await assertDirWitnessUnchanged(root.witness, kind);
     assertRealDir(await fsp.lstat(targetDir, { bigint: true }), kind, st);
   } catch (err) {
-    if (isEnoent(err)) return root.canonicalRoot;
-    const code = errCode(err);
+    if (isErrno(err, 'ENOENT')) return root.canonicalRoot;
+    const code = errnoCode(err) ?? 'UNKNOWN';
     if (code === 'ELOOP' || code === 'ENOTDIR') {
       throw invalidEntryPath(kind);
     }
@@ -668,7 +660,7 @@ async function listSourceEntries(projectPath: string, kind: 'skill' | 'agent tem
   } catch (err) {
     // telemetry-exempt: symlink/containment failures fail closed; other errors log sanitized code only.
     if (err instanceof InvalidEntryPathError && err.kind === kind) return [];
-    appLog(LOG_NS, 'warn', `Failed to list source ${kind}s`, { meta: { code: errCode(err) } });
+    appLog(LOG_NS, 'warn', `Failed to list source ${kind}s`, { meta: { code: errnoCode(err) ?? 'UNKNOWN' } });
     return [];
   }
 }
@@ -727,7 +719,7 @@ async function readPermissionSettings(worktreePath: string, c: SettingsConventio
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid settings object');
     return raw;
   } catch (error) {
-    if (isEnoent(error)) return {};
+    if (isErrno(error, 'ENOENT')) return {};
     throw new Error('Permission rules are unavailable. Check the settings file and file access before editing.');
   }
 }
@@ -747,7 +739,7 @@ export async function readLocalMcpJson(worktreePath: string, conv?: SettingsConv
   const c = conv || CLAUDE_CODE_CONVENTIONS;
   let raw: string;
   try { raw = await fsp.readFile(path.join(worktreePath, c.mcpConfigFile), 'utf-8'); } catch (err) {
-    if (isEnoent(err)) return null;
+    if (isErrno(err, 'ENOENT')) return null;
     throw new Error('Could not read local MCP configuration. Check file access before starting.');
   }
   if (c.settingsFormat && c.settingsFormat !== 'json') {
@@ -818,11 +810,11 @@ async function readProjectSettingsMetadata(projectPath: string): Promise<Project
     try { handle = await fsp.open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)); }
     catch (error) {
       // telemetry-exempt: selected-field uncertainty must not log private paths or payloads.
-      if (!isEnoent(error)) return uncertain;
+      if (!isErrno(error, 'ENOENT')) return uncertain;
       try { await fsp.stat(file + '.bak'); return uncertain; }
       catch (backupError) {
         // telemetry-exempt: report opaque uncertainty instead of private backup details.
-        return isEnoent(backupError) ? unset : uncertain;
+        return isErrno(backupError, 'ENOENT') ? unset : uncertain;
       }
     }
     const before = await handle.stat({ bigint: true });

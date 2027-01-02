@@ -3,14 +3,14 @@ import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactIdentity, type AgentArtifactManifestEntry, type AgentArtifactVersion } from '../../../shared/agent-artifact-types';
 import { nativeWindowsSyscalls, type NativeWindowsSyscalls } from '../windows-staged-file-io';
+import { sha256Hex } from '../../util/hash';
 
 const fail = (code: string): never => { throw new Error(`agent-artifact:${code}`); };
 const ARTIFACT_DIRECTORY_ENTRY_CAP = 1024;
 export const AGENT_ARTIFACT_ANCESTOR_ENTRY_CAP = 100_000;
 /** Matches native/large-file-save/src/windows.cc readDirectory(fd, maximum) ceiling (4096). */
 export const AGENT_ARTIFACT_WINDOWS_ANCESTOR_ENTRY_CAP = 4095;
-const digest = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
-export const artifactIdentityKey = (identity: AgentArtifactIdentity): string => digest(JSON.stringify([identity.hostId, identity.pairingIncarnation, identity.projectId, identity.agentId, identity.artifactId]));
+export const artifactIdentityKey = (identity: AgentArtifactIdentity): string => sha256Hex(JSON.stringify([identity.hostId, identity.pairingIncarnation, identity.projectId, identity.agentId, identity.artifactId]));
 /** A conservative portable subset deliberately rejects Unicode, encoded names and device aliases. */
 export function artifactRelativeName(input: string): string[] {
   if (typeof input !== 'string' || Buffer.byteLength(input) > CAPS.pathBytes || !input || input.startsWith('/') || input.includes('\\') || input.includes('%') || input.includes(':') || input.includes('\0')) return fail('path');
@@ -300,7 +300,7 @@ export class AgentArtifactSnapshotStore {
       if (names.has(key) || !Number.isSafeInteger(entry.bytes) || entry.bytes < 0 || !/^[a-f0-9]{64}$/.test(entry.digest) || !/^[a-f0-9-]+\.blob$/.test(entry.blob)) fail('manifest');
       names.add(key); bytes += entry.bytes;
     }
-    if (bytes !== version.bytes || !names.has('index.html') || version.digest !== digest(JSON.stringify(version.entries.map(({ name, bytes: count, digest: hash }) => [name, count, hash])))) fail('manifest');
+    if (bytes !== version.bytes || !names.has('index.html') || version.digest !== sha256Hex(JSON.stringify(version.entries.map(({ name, bytes: count, digest: hash }) => [name, count, hash])))) fail('manifest');
   }
   versions(identity: AgentArtifactIdentity): AgentArtifactVersion[] { return (this.sealed.get(artifactIdentityKey(identity)) ?? []).map(row => JSON.parse(JSON.stringify(row.version)) as AgentArtifactVersion); }
   /** Mobile requests need just one sealed version, even for a long publication history. */
@@ -399,7 +399,7 @@ export class AgentArtifactSnapshotStore {
       };
       await walk(''); current();
       const previous = this.versions(admission.identity), last = previous[previous.length - 1];
-      const contentDigest = digest(JSON.stringify(entries.map(({ name, bytes, digest: hash }) => [name, bytes, hash])));
+      const contentDigest = sha256Hex(JSON.stringify(entries.map(({ name, bytes, digest: hash }) => [name, bytes, hash])));
       // Identical content does not publish another version.
       if (last?.digest === contentDigest) return last;
       const version: AgentArtifactVersion = { ...admission.identity, version: last ? last.version + 1 : 1, title, createdAt: Date.now(), digest: contentDigest, bytes: total, entries };
@@ -454,7 +454,7 @@ export class AgentArtifactSnapshotStore {
       const after = fs.fstatSync(file, { bigint: true });
       const final = named();
       if (final.dev !== after.dev || final.ino !== after.ino) fail('sealed-mutation');
-      if (body.length !== entry.bytes || digest(body) !== entry.digest || !after.isFile() || after.nlink !== BigInt(1) || before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) fail('sealed-mutation');
+      if (body.length !== entry.bytes || sha256Hex(body) !== entry.digest || !after.isFile() || after.nlink !== BigInt(1) || before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) fail('sealed-mutation');
       this.options.onVerifiedRead?.(entry.bytes);
       return Object.freeze({
         byteLength: entry.bytes,

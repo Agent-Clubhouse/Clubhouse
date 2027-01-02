@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { win32 as path } from 'path';
 import { ANNEX_FILE_LIMITS, WINDOWS_METADATA_RESTORE_FIELDS, WINDOWS_METADATA_RESTORE_MISMATCH, windowsSecurityControlDiff, type WindowsMetadataRestoreField } from '../../shared/annex-files';
 import { RemoteFileError } from './annex-file-identity';
+import { sha256Hex } from '../util/hash';
 import { closeOpened } from './staged-file-io';
 import type { StagedSaveMetadataBackend } from './staged-save-metadata';
 
@@ -70,11 +71,10 @@ export function windowsSaveMetadataMismatch(before: Pick<Capture, 'security' | '
   return WINDOWS_METADATA_RESTORE_FIELDS.find((field): field is ComparedMetadataField => field !== 'fingerprint' && expected[field] !== actual[field]);
 }
 const fail = (code: string): never => { throw new RemoteFileError(code); };
-const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const identity = (s: WindowsSaveStat) => JSON.stringify([s.volume, s.fileId, s.kind]);
 const statWitness = (s: WindowsSaveStat) => JSON.stringify([identity(s), s.links, s.size, s.attributes, s.reparseTag, s.times.creation, s.times.access, s.times.write, s.times.change]);
 // Match the existing Node wire read witness (Number(dev)/Number(ino)); lossless 128-bit identity and witness checks remain independent.
-const nodeVersion = (s: WindowsSaveStat) => hash(`${Number(s.nodeDev)}:${Number(s.nodeIno)}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`);
+const nodeVersion = (s: WindowsSaveStat) => sha256Hex(`${Number(s.nodeDev)}:${Number(s.nodeIno)}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`);
 const REPARSE = 0x400;
 const SACL_CONTROL = 0x10 | 0x20 | 0x200 | 0x800 | 0x2000;
 const PERMITTED_ATTRIBUTES = 0x1 | 0x2 | 0x4 | 0x20 | 0x80 | 0x100 | 0x2000;
@@ -162,7 +162,7 @@ export class WindowsStagedSaveMetadata implements StagedSaveMetadataBackend {
     }
     file.current();
     if (statWitness(stat) !== statWitness(this.sys.stat(file.handle))) fail('windows_metadata_changed_during_capture');
-    const metadata = `windows-security-v1:${hash(JSON.stringify([parts.map(value => value === null ? null : value.toString('base64')), security.saclVisible, security.control, stat.attributes, stat.times.creation, stat.times.access, stat.times.write]))}`;
+    const metadata = `windows-security-v1:${sha256Hex(JSON.stringify([parts.map(value => value === null ? null : value.toString('base64')), security.saclVisible, security.control, stat.attributes, stat.times.creation, stat.times.access, stat.times.write]))}`;
     return { stat, security, metadata };
   }
   private digest(file: PinnedWindowsPath, expected: WindowsSaveStat) {

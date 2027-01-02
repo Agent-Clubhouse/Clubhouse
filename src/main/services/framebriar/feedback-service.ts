@@ -37,7 +37,7 @@
  *   id, only one prepared report can send a draft, and unchanged content retries under its id.
  */
 
-import { createHash, randomUUID } from 'crypto';
+import { randomUUID } from 'crypto';
 import { captureFeedbackCorrelation, type FeedbackCorrelationSnapshot } from '../../telemetry/feedback-incident';
 import type {
   Framebriar,
@@ -69,6 +69,7 @@ import {
 import { FEEDBACK_MAX_PNG_BYTES, type FeedbackCaptureResult, type FeedbackConnectResult, type FeedbackCorrelationSummary, type FeedbackDiagnosticLine, type FeedbackDiagnostics, type FeedbackDiagnosticsOutcome, type FeedbackDisconnectResult, type FeedbackHeldClearResult, type FeedbackHeldReleaseResult, type FeedbackSendInput, type FeedbackSendResult, type FeedbackStatus } from '../../../shared/feedback-types';
 import { errorText } from '../../../shared/error-text';
 import { listenerSet } from '../../util/listener-set';
+import { sha256Hex } from '../../util/hash';
 
 export const FRAMEBRIAR_APP_ID = 'clubhouse';
 /** Reviewed drafts are dropped if the review isn't finished in time. */
@@ -80,7 +81,6 @@ const MAX_DRAFTS = 5;
 /** Framebriar's media limit (protocol LIMITS.media). */
 const MAX_PNG_BYTES = FEEDBACK_MAX_PNG_BYTES;
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-const sha256 = (bytes: Buffer | string): string => createHash('sha256').update(bytes).digest('hex');
 
 /** Width and height from a PNG's IHDR chunk, or null if the bytes aren't a PNG. */
 export function pngSize(png: Buffer): { width: number; height: number } | null {
@@ -469,7 +469,7 @@ export class FeedbackService {
         if (i === 0) throw invalid;
         continue;
       }
-      shots.push({ shotId: `s${i}`, label: source.label, png, size: pngSize(png), captureSha: sha256(png) });
+      shots.push({ shotId: `s${i}`, label: source.label, png, size: pngSize(png), captureSha: sha256Hex(png) });
     }
     return this.addDraft(opened, correlation, diagnostics, queuedAtCapture, shots);
   }
@@ -669,7 +669,7 @@ export class FeedbackService {
     const includeDiagnostics = input.includeDiagnostics === true;
     // The hash is memory-only and never logged/exported, and leaves out the enrollment ref. Unchanged content retries
     // the prepared report under its id, so a possibly saved report isn't delivered twice.
-    const key = sha256(JSON.stringify({ notes, scene, includeCorrelation: input.includeCorrelation !== false, includeDiagnostics, png: png ? sha256(png) : null }));
+    const key = sha256Hex(JSON.stringify({ notes, scene, includeCorrelation: input.includeCorrelation !== false, includeDiagnostics, png: png ? sha256Hex(png) : null }));
     if (draft.prepared && draft.prepared.key !== key) {
       // Changed content is a new report with a new id. The old one can never send from here, but it may already be saved.
       draft.earlierMayDeliver ||= draft.prepared.mayBeSaved;
@@ -796,7 +796,7 @@ export class FeedbackService {
   private imageToSend(draft: Draft, input: FeedbackSendInput): Buffer | null {
     const shot = input.shotId === undefined ? draft.shots[0] : draft.shots.find((s) => s.shotId === input.shotId);
     const flattened = input.annotatedPng === undefined ? null : Buffer.from(input.annotatedPng, 'base64');
-    const edited = flattened !== null && sha256(flattened) !== shot?.captureSha;
+    const edited = flattened !== null && sha256Hex(flattened) !== shot?.captureSha;
     if (edited) for (const each of draft.shots) each.png = null;
     if (!input.includeScreenshot) {
       if (!draft.imageFixed) {
@@ -837,7 +837,7 @@ export class FeedbackService {
     }
     const size = pngSize(flattened);
     if (!size) throw coded('invalid-media', 'The screenshot with your drawing is not a PNG image');
-    if (!shot.size || !fitsSource(size, shot.size) || draft.captureShas.has(sha256(flattened))) {
+    if (!shot.size || !fitsSource(size, shot.size) || draft.captureShas.has(sha256Hex(flattened))) {
       throw coded('invalid-media', "The screenshot with your drawing doesn't match the captured screenshot");
     }
     shot.size = size;

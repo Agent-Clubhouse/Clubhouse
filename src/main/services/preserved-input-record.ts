@@ -1,7 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { visit } from 'jsonc-parser';
 import { hasAsciiControl } from '../../shared/ascii-control';
 import { MESSAGE_SOURCES, type PreservedQueuedMessage } from '../../shared/chat';
+import { sha256Hex } from '../util/hash';
 import type { SavedChatIntent, SavedChatOutcome } from './agent-runtime/saved-chat-admission';
 import { isSafeAgentId } from './agent-owned-file';
 import { MAX_PRESERVED_FILE_BYTES, validatePreservedQueue } from './provider-move-bootstrap';
@@ -115,8 +116,8 @@ function parseUnique(raw: string) {
   return parsed;
 }
 
-export function digest(raw: string) {
-  return createHash('sha256').update(raw).digest('hex');
+export function digest(raw: string): string {
+  return sha256Hex(raw);
 }
 
 function generation(value: string) {

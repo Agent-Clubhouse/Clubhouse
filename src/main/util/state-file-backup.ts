@@ -3,6 +3,7 @@ import * as path from 'path';
 import { replaceFile, replaceFileSync, renameWithRetry, renameSyncWithRetry } from './atomic-file';
 import type { AtomicReplacementOptions, CommitPrecondition, ReplaceFileOptions } from './atomic-file';
 import { errorText } from '../../shared/error-text';
+import { isErrno } from '../../shared/errno';
 import { logFailure } from '../services/log-failure';
 
 /** Errors stay with their file: callers decide what to log, repair, or block. */
@@ -19,9 +20,8 @@ export interface StateFileReader<T> {
 export interface StateFileReaderSync<T> extends StateFileReader<T> { read?(file: string): string }
 export interface StateFileReaderAsync<T> extends StateFileReader<T> { read?(file: string): Promise<string> }
 
-const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
 function readFailure<T>(error: unknown, reader: StateFileReader<T>): StateFileRead<T> {
-  return { state: (reader.isMissing ?? isMissing)(error) ? 'missing' : 'io-failed', error };
+  return { state: (reader.isMissing ? reader.isMissing(error) : isErrno(error, 'ENOENT')) ? 'missing' : 'io-failed', error };
 }
 function parseState<T>(raw: string, reader: StateFileReader<T>): StateFileRead<T> {
   try { return { state: 'good', value: reader.parse(raw), raw }; }
