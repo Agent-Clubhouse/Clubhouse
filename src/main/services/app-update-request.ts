@@ -258,12 +258,16 @@ async function restart(mode: AppUpdateMode, id: string): Promise<void> {
     await applyUpdateRestart({ agentNames: {} }, validate, async () => {
       validate();
       if (mode === 'now') {
+        const isStillWorking = (agentId: string) => getLiveAgentsForUpdate({ includePendingWork: true })
+          .some((live) => live.agentId === agentId && live.isWorking);
         for (const agent of getLiveAgentsForUpdate({ includePendingWork: true }).filter((agent) => agent.isWorking)) {
+          if (!isStillWorking(agent.agentId)) continue;
           if (!reviewed.has(agent.agentId) || reviewed.get(agent.agentId) !== agentRegistry.get(agent.agentId)) {
             throw new UpdateRequestRefused('Another agent started working after this request. Request the update again to review it.');
           }
           const interrupted = await resolveAgentForUpdate(agent.agentId, 'interrupt');
           if (interrupted.status !== 'resolved') {
+            if (!isStillWorking(agent.agentId)) continue;
             if (reviewed.get(agent.agentId) !== agentRegistry.get(agent.agentId)) throw new UpdateRequestRefused('An agent restarted after approval. Request the update again.');
             const stopped = await resolveAgentForUpdate(agent.agentId, 'kill');
             if (stopped.status !== 'resolved') throw new AppUpdateError('restart', { cause: stopped.message });

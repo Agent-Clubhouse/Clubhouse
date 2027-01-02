@@ -312,6 +312,78 @@ describe('human-approved Clubhouse updates', () => {
     expect(fake.apply).toHaveBeenCalledTimes(1);
   });
 
+  it('when_idle does not wait on idle chat agents or an idle Dispatcher chat (#4703)', async () => {
+    fake.live = [
+      { ...working('idle-chat'), isWorking: false },
+      { ...working('dispatcher-chat'), isWorking: false, dispatcherRole: 'chat' },
+    ];
+    const pending = await requestAppUpdate();
+    expect(answerAppUpdateRequest(pending.requestId, true, 'when_idle')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(fake.resolve).not.toHaveBeenCalled();
+    expect(fake.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it('when_idle waits while Dispatcher chat is working and proceeds once it becomes idle (#4703)', async () => {
+    fake.live = [
+      { ...working('idle-chat'), isWorking: false },
+      { ...working('dispatcher-chat'), isWorking: true, dispatcherRole: 'chat' },
+    ];
+    const pending = await requestAppUpdate();
+    expect(answerAppUpdateRequest(pending.requestId, true, 'when_idle')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(2250);
+    expect(fake.apply).not.toHaveBeenCalled();
+    fake.live = fake.live.map((agent) => ({ ...agent, isWorking: false }));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fake.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it('restart now interrupts working chat Dispatcher and terminal agents, skipping ones that finish or exit meanwhile (#4703)', async () => {
+    const dispatcherChatReg: AgentRegistration = { runtime: 'chat', orchestrator: 'claude-code', projectPath: '/dispatcher/chat' };
+    const idleLaterReg: AgentRegistration = { runtime: 'chat', orchestrator: 'claude-code', projectPath: '/project' };
+    const exitedLaterReg: AgentRegistration = { runtime: 'pty', orchestrator: 'claude-code', projectPath: '/project' };
+    fake.registrations.set('dispatcher-chat', dispatcherChatReg);
+    fake.registrations.set('finishes-idle', idleLaterReg);
+    fake.registrations.set('exits-cleanly', exitedLaterReg);
+    fake.live = [
+      { ...working('dispatcher-chat'), dispatcherRole: 'chat' },
+      working('finishes-idle'),
+      { ...working('exits-cleanly'), runtime: 'pty' },
+    ];
+    fake.resolve.mockImplementationOnce(async (agentId) => {
+      // While dispatcher-chat is being interrupted, the other two naturally settle:
+      // one becomes idle, and the other exits cleanly and untracks.
+      expect(agentId).toBe('dispatcher-chat');
+      fake.registrations.delete('exits-cleanly');
+      fake.live = [
+        { ...working('dispatcher-chat'), dispatcherRole: 'chat', isWorking: false },
+        { ...working('finishes-idle'), isWorking: false },
+      ];
+      return { status: 'resolved', isWorking: false };
+    });
+    const pending = await requestAppUpdate();
+    expect(answerAppUpdateRequest(pending.requestId, true, 'now')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(fake.resolve.mock.calls).toEqual([['dispatcher-chat', 'interrupt']]);
+    expect(fake.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it('restart now skips kill fallback when an agent becomes idle or exits as interrupt returns non-resolved (#4703)', async () => {
+    const reg: AgentRegistration = { runtime: 'chat', orchestrator: 'claude-code', projectPath: '/project' };
+    fake.registrations.set('builder', reg);
+    fake.live = [working('builder')];
+    fake.resolve.mockImplementationOnce(async () => {
+      fake.registrations.delete('builder');
+      fake.live = [];
+      return { status: 'error', isWorking: false, message: 'already ended' };
+    });
+    const pending = await requestAppUpdate();
+    expect(answerAppUpdateRequest(pending.requestId, true, 'now')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(fake.resolve.mock.calls).toEqual([['builder', 'interrupt']]);
+    expect(fake.apply).toHaveBeenCalledTimes(1);
+  });
+
   it('reports failure when the post-install shutdown cannot stop a reviewed agent', async () => {
     fake.live = [working()];
     fake.resolve.mockResolvedValue({ status: 'timeout', isWorking: true });

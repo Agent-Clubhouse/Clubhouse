@@ -75,9 +75,12 @@ export async function captureSessionState(
     // so the agent is spawned fresh with its mission), undefined when we can't tell.
     let sessionStarted: boolean | undefined;
     const runtime = getAgentRuntime(agentId);
-    if (runtime?.kind === 'chat') {
+    if (reg.runtime === 'chat' && runtime?.kind === 'chat' && runtime.isRunning?.() === false && runtime.getState?.() !== 'starting') {
+      continue;
+    }
+    if (reg.runtime === 'chat' || runtime?.kind === 'chat') {
       // Chat runtimes know their native session id exactly; resume re-enters chat.
-      sessionId = runtime.getNativeSessionId() ?? null;
+      sessionId = runtime?.kind === 'chat' ? (runtime.getNativeSessionId() ?? null) : null;
       // No id yet means the session never initialized
       sessionStarted = sessionId !== null;
     } else if (isSessionCapable(provider)) {

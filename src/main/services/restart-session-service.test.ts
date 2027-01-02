@@ -236,6 +236,51 @@ describe('restart-session-service', () => {
       expect(JSON.parse(await fsp.readFile(statePath, 'utf-8')).sessions[0]).toMatchObject({ kind: 'quick', sessionId: 'quick-session' });
     });
 
+    it('never falls back to PTY buffer or disk session scraping for a chat registration without a runtime (#4703)', async () => {
+      const listSessions = vi.fn().mockResolvedValue([{ sessionId: 'other-agents-session' }]);
+      const extractSessionId = vi.fn().mockReturnValue('stale-pty-session');
+      vi.mocked(getProvider).mockReturnValue({
+        id: 'claude-code', capabilities: { sessionResume: true }, extractSessionId, listSessions,
+      } as never);
+      vi.mocked(isSessionCapable).mockReturnValue(true);
+      vi.mocked(getAgentRuntime).mockReturnValue(undefined);
+      agentRegistry.register('chat-preparing', { projectPath: '/p', orchestrator: 'claude-code', runtime: 'chat' });
+
+      await captureSessionState(new Map());
+
+      const sessions = JSON.parse(await fsp.readFile(statePath, 'utf-8')).sessions;
+      expect(sessions).toEqual([expect.objectContaining({
+        agentId: 'chat-preparing', sessionId: null, sessionStarted: false, resumeStrategy: 'auto',
+      })]);
+      expect(extractSessionId).not.toHaveBeenCalled();
+      expect(listSessions).not.toHaveBeenCalled();
+    });
+
+    it('skips an already-sleeping chat runtime while keeping running and starting chat sessions (#4703)', async () => {
+      vi.mocked(getProvider).mockReturnValue({ id: 'claude-code', capabilities: { sessionResume: true } } as never);
+      agentRegistry.register('chat-running', { projectPath: '/p', orchestrator: 'claude-code', runtime: 'chat' });
+      agentRegistry.register('chat-starting', { projectPath: '/p', orchestrator: 'claude-code', runtime: 'chat' });
+      agentRegistry.register('chat-sleeping', { projectPath: '/p', orchestrator: 'claude-code', runtime: 'chat' });
+      agentRegistry.register('dispatcher-chat', { projectPath: getDispatcherChatPath(), orchestrator: 'claude-code', runtime: 'chat' });
+      const runtimes: Record<string, AgentRuntime> = {
+        'chat-running': { kind: 'chat', isRunning: () => true, getState: () => 'idle', getNativeSessionId: () => 'sess-run' } as AgentRuntime,
+        'chat-starting': { kind: 'chat', isRunning: () => false, getState: () => 'starting', getNativeSessionId: () => undefined } as AgentRuntime,
+        'chat-sleeping': { kind: 'chat', isRunning: () => false, getState: () => 'sleeping', getNativeSessionId: () => 'sess-dead' } as AgentRuntime,
+        'dispatcher-chat': { kind: 'chat', isRunning: () => true, getState: () => 'idle', getNativeSessionId: () => 'sess-disp' } as AgentRuntime,
+      };
+      vi.mocked(getAgentRuntime).mockImplementation((id: string) => runtimes[id]);
+
+      await captureSessionState(new Map());
+
+      const sessions = JSON.parse(await fsp.readFile(statePath, 'utf-8')).sessions;
+      expect(sessions).toEqual([
+        expect.objectContaining({ agentId: 'chat-running', sessionId: 'sess-run', sessionStarted: true }),
+        expect.objectContaining({ agentId: 'chat-starting', sessionId: null, sessionStarted: false }),
+        expect.objectContaining({ agentId: 'dispatcher-chat', sessionId: 'sess-disp', sessionStarted: true }),
+      ]);
+      vi.mocked(getAgentRuntime).mockReset();
+    });
+
     it('writes state file with PTY agents only', async () => {
       agentRegistry.register('darling-gazelle', {
         projectPath: '/projects/club',
