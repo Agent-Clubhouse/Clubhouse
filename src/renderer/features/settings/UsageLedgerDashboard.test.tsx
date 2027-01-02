@@ -413,4 +413,32 @@ describe('live backfill progress and cancellation', () => {
     expect(view.container.textContent).not.toContain('4 MB');
     expect(view.container.textContent).not.toContain('32 MB');
   });
+
+  it('resets the Cancelling button state when cancel_backfill returns saved=false and uses high-contrast caption tone', async () => {
+    let resolveBackfill!: (reply: UsageLedgerReply) => void;
+    bridge.mockImplementation(async (command: UsageLedgerCommand): Promise<UsageLedgerReply> => {
+      if (command.operation === 'read') return { dashboard };
+      if (command.operation === 'backfill') return new Promise<UsageLedgerReply>((resolve) => { resolveBackfill = resolve; });
+      if (command.operation === 'cancel_backfill') return { saved: false };
+      return { saved: true };
+    });
+    (window as unknown as { clubhouse: unknown }).clubhouse = { app: { usageLedger: bridge } };
+
+    render(<UsageLedgerDashboard quotaRefreshing={false} />);
+    await screen.findByTestId('usage-ledger-results');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Backfill from local history' }));
+    expect(screen.getByTestId('usage-backfill-progress')).toHaveClass('text-ctp-subtext1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel scan' }));
+    await waitFor(() => expect(bridge).toHaveBeenCalledWith({ operation: 'cancel_backfill' }));
+    // Because saved=false, the button must not stay stuck disabled as "Cancelling…".
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel scan' })).toBeEnabled());
+
+    await act(async () => {
+      resolveBackfill({ saved: true, backfill: { finishedAt: date, providers: [] } });
+    });
+    const doneStatus = await screen.findByText('Local history scan finished.');
+    expect(doneStatus).toHaveClass('text-ctp-subtext1');
+  });
 });

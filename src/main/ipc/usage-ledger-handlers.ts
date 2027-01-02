@@ -16,7 +16,9 @@ let lifecycleHooksRegistered = false;
 export function registerUsageLedgerHandler(): void {
   if (!lifecycleHooksRegistered) {
     lifecycleHooksRegistered = true;
-    app?.on?.('before-quit', () => { cancelUsageBackfill(); });
+    // Wait for will-quit (after shutdown-guard confirms quit) and do not persist
+    // a cancelled watermark so startup auto-backfill retries cleanly next launch.
+    app?.on?.('will-quit', () => { cancelUsageBackfill({ persistCancelled: false }); });
     onUsageBackfillProgress((progress) => broadcastToAllWindows(IPC.APP.USAGE_BACKFILL_PROGRESS, progress));
   }
   handleWithEvent(IPC.APP.USAGE_LEDGER, [objectArg<UsageLedgerCommand>({
@@ -25,6 +27,11 @@ export function registerUsageLedgerHandler(): void {
     try {
       if (command.operation === 'cancel_backfill') {
         return { saved: cancelUsageBackfill() };
+      }
+      if (command.operation === 'backfill') {
+        // runManagedUsageBackfill registers its AbortController before entering
+        // withUsageLedger so cancel_backfill works even while queued behind a read.
+        return { saved: true, backfill: await runManagedUsageBackfill() };
       }
       if (command.operation === 'export') {
         const window = BrowserWindow.fromWebContents(event.sender);
@@ -43,7 +50,6 @@ export function registerUsageLedgerHandler(): void {
           case 'read': return readUsageDashboard(command.query);
           case 'retention': await updateUsageRetention(command.retentionDays); break;
           case 'clear': clearLocalUsageHistory(); break;
-          case 'backfill': return { saved: true, backfill: await runManagedUsageBackfill() };
         }
         return { saved: true };
       });

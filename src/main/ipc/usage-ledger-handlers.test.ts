@@ -72,23 +72,26 @@ it('routes closed reads and confirmed local maintenance commands', async () => {
   await expect(request({ operation: 'backfill' })).resolves.toEqual({ saved: true, backfill });
 });
 
-it('cancels an active backfill immediately without queueing behind withUsageLedger', async () => {
+it('cancels an active backfill immediately without queueing behind withUsageLedger and aborts on will-quit without persisting cancelled state', async () => {
   let releaseBackfill!: (value: unknown) => void;
-  ledger.withUsageLedger.mockImplementationOnce(() => new Promise((resolve) => { releaseBackfill = resolve; }));
+  ledger.backfill.mockImplementationOnce(() => new Promise((resolve) => { releaseBackfill = resolve; }));
   const inFlight = request({ operation: 'backfill' }) as Promise<unknown>;
 
-  // cancel_backfill resolves immediately while withUsageLedger is still blocked.
+  // cancel_backfill resolves immediately while backfill is in flight and never waits on withUsageLedger.
   await expect(request({ operation: 'cancel_backfill' })).resolves.toEqual({ saved: true });
   expect(ledger.cancelBackfill).toHaveBeenCalledTimes(1);
-  expect(ledger.withUsageLedger).toHaveBeenCalledTimes(1);
+  expect(ledger.cancelBackfill).toHaveBeenCalledWith();
+  expect(ledger.withUsageLedger).not.toHaveBeenCalled();
 
-  releaseBackfill({ saved: true, backfill: { finishedAt: '2026-12-31T12:00:00.000Z', providers: [] } });
-  await expect(inFlight).resolves.toEqual({ saved: true, backfill: { finishedAt: '2026-12-31T12:00:00.000Z', providers: [] } });
+  const state = { finishedAt: '2026-12-31T12:00:00.000Z', providers: [] };
+  releaseBackfill(state);
+  await expect(inFlight).resolves.toEqual({ saved: true, backfill: state });
 
-  // before-quit cancels active backfill cleanly.
+  // before-quit (which can be cancelled by shutdown-guard) must NOT abort backfill; will-quit does without persisting cancelled state.
+  expect(ledger.appEvents.get('before-quit')).toBeUndefined();
   ledger.cancelBackfill.mockClear();
-  for (const listener of ledger.appEvents.get('before-quit') ?? []) listener();
-  expect(ledger.cancelBackfill).toHaveBeenCalledTimes(1);
+  for (const listener of ledger.appEvents.get('will-quit') ?? []) listener();
+  expect(ledger.cancelBackfill).toHaveBeenCalledWith({ persistCancelled: false });
 
   // Backfill progress forwards to all app windows on IPC.APP.USAGE_BACKFILL_PROGRESS.
   ledger.broadcast.mockClear();

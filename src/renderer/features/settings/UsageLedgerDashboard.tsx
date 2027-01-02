@@ -251,7 +251,8 @@ export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { qu
     setCancelling(true);
     setError('');
     try {
-      await window.clubhouse.app.usageLedger({ operation: 'cancel_backfill' });
+      const reply = await window.clubhouse.app.usageLedger({ operation: 'cancel_backfill' });
+      if (!reply.saved) setCancelling(false);
     } catch {
       // telemetry-exempt: main reports the failure without usage metadata or paths.
       setCancelling(false);
@@ -413,18 +414,18 @@ export function UsageLedgerDashboard({ quotaRefreshing, onHistoryChanged }: { qu
           <Button kind="ghost" disabled={controlsBusy} onClick={() => setConfirm(true)}>Clear history…</Button>
         </div>
         {scanning ? (
-          <p className={`${settingsHelp} mt-1 tabular-nums`} role="status" data-testid="usage-backfill-progress">
+          <p className={`${textRole.caption} mt-1 tabular-nums`} role="status" data-testid="usage-backfill-progress">
             {backfillProgress ? formatBackfillProgress(backfillProgress) : 'Scanning local provider history…'}
           </p>
         ) : status ? (
-          <p className={`${settingsHelp} mt-1`} role="status">{status}</p>
+          <p className={`${textRole.caption} mt-1`} role="status">{status}</p>
         ) : null}
         {error && <p className={`${textRole.error} mt-1`} role="alert">{error}</p>}
         {backfill?.providers.some((row) => row.reason === 'bounded_or_unreadable') && (
           <p className={`${settingsHelp} mt-1`}>A partial scan skipped unreadable, linked, malformed, or oversized-line records (or a capped SQLite snapshot).</p>
         )}
         {backfill?.providers.some((row) => row.reason === 'cancelled') && (
-          <p className={`${settingsHelp} mt-1`}>The last scan was cancelled before finishing all CLIs. Turns already imported were kept; run Backfill from local history again to import the rest.</p>
+          <p className={`${textRole.caption} mt-1`}>The last scan was cancelled before finishing all CLIs. Turns already imported were kept; run Backfill from local history again to import the rest.</p>
         )}
         {backfill && <ul aria-label="Last history scan" className={`${settingsHelp} mt-1 flex flex-wrap gap-x-3`}>
           {backfill.providers.map((row) => (

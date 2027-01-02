@@ -24,7 +24,7 @@ const ABORT_CHECK_LINES = 64;
 const FILES_PER_YIELD = 16;
 
 /** Frame UTF-8 JSONL lines with a strict per-line byte ceiling so an unbounded line never buffers in RAM. */
-class BoundedLineFramer {
+export class BoundedLineFramer {
   private parts: Buffer[] = [];
   private length = 0;
   private oversized = false;
@@ -295,6 +295,7 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
   const streaming = typeof limits.onBatch === 'function';
   const batchSize = Math.max(1, limits.batchSize ?? WRITES_PER_BATCH);
   const collectedTurns = new Map<string, UsageLedgerTurn>();
+  const pendingTurns = new Map<string, UsageLedgerTurn>();
   const seenRecordIds = new Set<string>();
   const liveRequestIds = new Set<string>();
   const alreadyScanned = new Set<string>();
@@ -331,6 +332,7 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
     if (format === 'claude_jsonl' && ownedSession) {
       liveRequestIds.add(key);
       if (target.delete(key)) report.skipped++;
+      if (streaming && pendingTurns !== target && pendingTurns.delete(key)) report.skipped++;
       if (!streaming && collectedTurns !== target && collectedTurns.delete(key)) report.skipped++;
     }
     if (ownedSession || liveRequestIds.has(key) || at > limits.now || at <= (limits.clearedAt ?? -Infinity)
@@ -343,31 +345,14 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
     target.set(key, previous ? { ...previous, ...definedFields(turn) } : turn);
   }
 
-  async function flushMap(sourceMap: Map<string, UsageLedgerTurn>, maxEntries = sourceMap.size): Promise<void> {
-    if (maxEntries <= 0 || sourceMap.size === 0 || aborted()) return;
-    if (!streaming) {
-      let moved = 0;
-      for (const [key, turn] of sourceMap) {
-        if (moved >= maxEntries) break;
-        sourceMap.delete(key);
-        moved++;
-        if (format === 'claude_jsonl' && liveRequestIds.has(key)) {
-          report.skipped++;
-          continue;
-        }
-        const previous = collectedTurns.get(key);
-        collectedTurns.set(key, previous ? { ...previous, ...definedFields(turn) } : turn);
-      }
-      return;
-    }
-
-    let remaining = Math.min(maxEntries, sourceMap.size);
-    while (remaining > 0 && !aborted()) {
+  /** Flush buffered turns in bounded batches of `batchSize` to avoid per-file fsync storms. */
+  async function flushPending(flushRemainder: boolean): Promise<void> {
+    if (!streaming || aborted()) return;
+    while (pendingTurns.size > 0 && (flushRemainder || pendingTurns.size >= batchSize) && !aborted()) {
       const batch: UsageLedgerTurn[] = [];
-      for (const [key, turn] of sourceMap) {
-        if (batch.length >= batchSize || remaining <= 0) break;
-        sourceMap.delete(key);
-        remaining--;
+      for (const [key, turn] of pendingTurns) {
+        if (batch.length >= batchSize) break;
+        pendingTurns.delete(key);
         if (format === 'claude_jsonl' && liveRequestIds.has(key)) {
           report.skipped++;
           continue;
@@ -392,6 +377,30 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
       }
       emitProgress('scanning');
       await setImmediate();
+    }
+  }
+
+  /** Move completed turns from a per-file map into the bounded cross-file buffer, flushing full batches. */
+  async function enqueueFromMap(sourceMap: Map<string, UsageLedgerTurn>, maxEntries = sourceMap.size): Promise<void> {
+    if (maxEntries <= 0 || sourceMap.size === 0 || aborted()) return;
+    let moved = 0;
+    for (const [key, turn] of sourceMap) {
+      if (moved >= maxEntries || aborted()) break;
+      sourceMap.delete(key);
+      moved++;
+      if (format === 'claude_jsonl' && liveRequestIds.has(key)) {
+        report.skipped++;
+        continue;
+      }
+      if (streaming) {
+        if (seenRecordIds.has(key)) continue;
+        const previous = pendingTurns.get(key);
+        pendingTurns.set(key, previous ? { ...previous, ...definedFields(turn) } : turn);
+        if (pendingTurns.size >= batchSize) await flushPending(false);
+      } else {
+        const previous = collectedTurns.get(key);
+        collectedTurns.set(key, previous ? { ...previous, ...definedFields(turn) } : turn);
+      }
     }
   }
 
@@ -433,13 +442,13 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
       const turn = metadataTurn(provider, id(row.session_id), id(row.event_id), timestamp(when), usage, row.model);
       if (turn) {
         admit(turn, dbTurns);
-        if (streaming && dbTurns.size >= batchSize) await flushMap(dbTurns, batchSize);
+        if (streaming && dbTurns.size >= batchSize) await enqueueFromMap(dbTurns, batchSize);
       } else {
         bounded = true;
         report.skipped++;
       }
     }
-    if (!aborted()) await flushMap(dbTurns);
+    if (!aborted()) await enqueueFromMap(dbTurns);
   }
 
   async function scanFile(file: string): Promise<void> {
@@ -502,7 +511,7 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
             }
             admit(turn, codexRequests);
             if (streaming && codexRequests.size >= batchSize * 2) {
-              await flushMap(codexRequests, batchSize);
+              await enqueueFromMap(codexRequests, batchSize);
             }
           } else if (!hasCodexRequests) {
             admit(turn, codexCounters);
@@ -510,7 +519,7 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
         } else {
           admit(turn, fileTurns);
           if (streaming && fileTurns.size >= batchSize * 2) {
-            await flushMap(fileTurns, batchSize);
+            await enqueueFromMap(fileTurns, batchSize);
           }
         }
         return true;
@@ -541,7 +550,7 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
       // Use explicit per-response evidence when available, or the legacy
       // counter fallback for older rollouts.
       if (!context.forked && !aborted()) {
-        await flushMap(format === 'codex_rollout' ? (hasCodexRequests ? codexRequests : codexCounters) : fileTurns);
+        await enqueueFromMap(format === 'codex_rollout' ? (hasCodexRequests ? codexRequests : codexCounters) : fileTurns);
         // A concurrently truncated stream cannot establish coverage.
         if (fileBytesRead !== size) bounded = true;
       }
@@ -676,6 +685,7 @@ export async function scanProviderUsageHistory(home: string, provider: UsageLedg
     }
   }
   if (format === 'copilot_events' && !aborted()) await copilotDatabase();
+  if (streaming && !aborted()) await flushPending(true);
 
   if (!streaming) {
     report.eligible = collectedTurns.size;
@@ -752,6 +762,13 @@ export interface RunUsageBackfillOptions {
   signal?: AbortSignal;
   onProgress?: (progress: UsageBackfillProgress) => void;
   batchSize?: number;
+  /**
+   * When aborted, controls whether to persist the cancelled state to
+   * `backfill-state.json` (default true). Shutdown aborts return false so
+   * `backfillUsageOnce()` retries cleanly on next launch while keeping turns
+   * already flushed to disk.
+   */
+  shouldPersistCancelled?: () => boolean;
 }
 
 export async function runUsageBackfill(
@@ -759,7 +776,7 @@ export async function runUsageBackfill(
   now = Date.now(),
   options: RunUsageBackfillOptions = {},
 ): Promise<UsageBackfillState> {
-  const { signal, onProgress, batchSize } = options;
+  const { signal, onProgress, batchSize, shouldPersistCancelled } = options;
   const dir = activeUsageStoreDir();
   if (!dir || !recordingUsageLedger()) return {
     finishedAt: new Date(now).toISOString(),
@@ -768,12 +785,12 @@ export async function runUsageBackfill(
 
   let totalFiles = 0;
   let totalBytes = 0;
-  let totalTurns = 0;
+  let totalNewlyImported = 0;
   let totalSkipped = 0;
   const emitProgress = (
     phase: UsageBackfillProgress['phase'],
     provider?: UsageLedgerProvider,
-    delta?: { files: number; bytes: number; turns: number; skipped: number },
+    delta?: { files: number; bytes: number; skipped: number },
   ) => {
     onProgress?.({
       running: true,
@@ -781,7 +798,7 @@ export async function runUsageBackfill(
       ...(provider && { provider }),
       filesScanned: totalFiles + (delta?.files ?? 0),
       bytesScanned: totalBytes + (delta?.bytes ?? 0),
-      turnsImported: totalTurns + (delta?.turns ?? 0),
+      turnsImported: totalNewlyImported,
       skipped: totalSkipped + (delta?.skipped ?? 0),
     });
   };
@@ -792,7 +809,11 @@ export async function runUsageBackfill(
       providers,
       ...(skippedLedgerLines && { skippedLedgerLines }),
     };
-    replaceUsageStoreMetadata(dir, USAGE_BACKFILL_STATE_FILE, JSON.stringify(state));
+    const wasAborted = signal?.aborted === true;
+    const writeState = !wasAborted || (shouldPersistCancelled ? shouldPersistCancelled() : true);
+    if (writeState) {
+      replaceUsageStoreMetadata(dir, USAGE_BACKFILL_STATE_FILE, JSON.stringify(state));
+    }
     return state;
   };
 
@@ -857,7 +878,6 @@ export async function runUsageBackfill(
         emitProgress(progress.phase, provider, {
           files: progress.filesScanned,
           bytes: progress.bytesScanned,
-          turns: progress.turnsImported,
           skipped: progress.skipped,
         });
       },
@@ -868,7 +888,9 @@ export async function runUsageBackfill(
           let end = begin;
           while (end < batch.length && end - begin < WRITES_PER_BATCH && batch[end].timestamp.startsWith(day)) end++;
           if (!recordingUsageLedger()) throw new Error('Usage recording is disabled.');
+          const before = importedIds.size;
           recordBackfilledTurns(batch.slice(begin, end), importedIds);
+          totalNewlyImported += importedIds.size - before;
           begin = end;
         }
       },
@@ -876,7 +898,6 @@ export async function runUsageBackfill(
     providers.push(report);
     totalFiles += providerFiles;
     totalBytes += providerBytes;
-    totalTurns += report.eligible;
     totalSkipped += report.skipped;
   }
   return persist(providers, skippedLedgerLines);

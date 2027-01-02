@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import type { UsageBackfillProgress, UsageLedgerTurn } from '../../shared/usage-ledger';
 import { _resetUsageStoreForTesting, recordUsageTurn, startUsageStore, usageStoreFiles } from './usage-attribution-store';
-import { readUsageBackfillState, runUsageBackfill, scanProviderUsageHistory } from './usage-backfill';
+import { BoundedLineFramer, readUsageBackfillState, runUsageBackfill, scanProviderUsageHistory } from './usage-backfill';
 import { readLedgerWindow } from './usage-insights';
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
@@ -65,11 +65,37 @@ describe('streaming usage backfill', () => {
     const { turns } = await readLedgerWindow({ timeframe: 'all', provider: 'claude-code' }, dir, NOW);
     expect(turns).toHaveLength(fileCount);
 
-    // Re-running backfill must not duplicate ledger rows.
-    const second = await runUsageBackfill(home, NOW + 1000);
+    // Re-running backfill must not duplicate ledger rows and must report 0 newly imported turns.
+    const rescanProgress: UsageBackfillProgress[] = [];
+    const second = await runUsageBackfill(home, NOW + 1000, {
+      onProgress: (progress) => rescanProgress.push(progress),
+    });
     expect(second.providers.find((row) => row.provider === 'claude-code')).toMatchObject({ status: 'complete', eligible: fileCount });
+    expect(rescanProgress.every((progress) => progress.turnsImported === 0)).toBe(true);
     const rawLines = fs.readFileSync(usageStoreFiles(dir)![0], 'utf8').trim().split('\n');
     expect(rawLines).toHaveLength(fileCount);
+  });
+
+  it('batches turns across many small files instead of flushing once per file', async () => {
+    const fileCount = 600;
+    const projectDir = path.join(home, '.claude', 'projects', 'batched-sessions');
+    fs.mkdirSync(projectDir, { recursive: true });
+    for (let i = 0; i < fileCount; i++) {
+      const session = `batch-${String(i).padStart(4, '0')}`;
+      fs.writeFileSync(path.join(projectDir, `${session}.jsonl`), `${claudeLine(session, `bmsg-${i}`)}\n`);
+    }
+
+    const batchSizes: number[] = [];
+    const result = await scanProviderUsageHistory(home, 'claude-code', {
+      now: NOW,
+      ownedSessions: new Set(),
+      ownedRuns: new Map(),
+      batchSize: 250,
+      onBatch: (batch) => { batchSizes.push(batch.length); },
+    });
+
+    expect(result.report).toMatchObject({ status: 'complete', eligible: fileCount, skipped: 0 });
+    expect(batchSizes).toEqual([250, 250, 100]);
   });
 
   it('streams a >4 MB single JSONL file completely without truncation or leaking prompt text', async () => {
@@ -260,5 +286,62 @@ describe('streaming usage backfill', () => {
     expect(state.providers.every((row) => row.status === 'partial' && row.reason === 'cancelled' && row.eligible === 0)).toBe(true);
     expect(readUsageBackfillState(dir)).toEqual(state);
     expect(usageStoreFiles(dir)).toEqual([]);
+  });
+
+  it('skips persisting backfill state on shutdown abort while preserving flushed turns', async () => {
+    const lines = Array.from({ length: 12 }, (_, i) => claudeLine('shutdown-session', `sd-${i}`)).join('\n') + '\n';
+    writeRaw('.claude/projects/p/shutdown-session.jsonl', lines);
+
+    const controller = new AbortController();
+    const state = await runUsageBackfill(home, NOW, {
+      signal: controller.signal,
+      batchSize: 3,
+      shouldPersistCancelled: () => false,
+      onProgress: (progress) => {
+        if (progress.turnsImported >= 3 && !controller.signal.aborted) controller.abort();
+      },
+    });
+
+    expect(state.providers.find((row) => row.provider === 'claude-code')).toMatchObject({ status: 'partial', reason: 'cancelled', eligible: 3 });
+    expect(readUsageBackfillState(dir)).toBeNull();
+    const { turns } = await readLedgerWindow({ timeframe: 'all' }, dir, NOW);
+    expect(turns).toHaveLength(3);
+  });
+});
+
+describe('BoundedLineFramer edge cases', () => {
+  it('reassembles multi-byte UTF-8 sequences and CRLF split across chunk boundaries and trailing lines without newline', () => {
+    const framer = new BoundedLineFramer(1024);
+    const full = Buffer.from('alpha—🚀\r\nbeta-café\nfinal-no-newline', 'utf8');
+    // Split mid-UTF-8 emoji (after 2 bytes of the 4-byte 🚀) and between \r and \n.
+    const emojiOffset = full.indexOf(Buffer.from('🚀', 'utf8'));
+    const crOffset = full.indexOf(0x0d);
+    const chunks = [
+      full.subarray(0, emojiOffset + 2),
+      full.subarray(emojiOffset + 2, crOffset + 1),
+      full.subarray(crOffset + 1),
+    ];
+
+    const lines: Array<string | null> = [];
+    for (const chunk of chunks) {
+      for (const line of framer.push(chunk)) lines.push(line);
+    }
+    const trailing = framer.finish();
+    if (trailing !== '') lines.push(trailing);
+
+    expect(lines).toEqual(['alpha—🚀', 'beta-café', 'final-no-newline']);
+  });
+
+  it('drops oversized lines across chunks as null and frames subsequent lines cleanly', () => {
+    const framer = new BoundedLineFramer(16);
+    const lines: Array<string | null> = [];
+    for (const chunk of [
+      Buffer.from('ok-1\n1234567890'),
+      Buffer.from('1234567890\nok-2'),
+    ]) {
+      for (const line of framer.push(chunk)) lines.push(line);
+    }
+    lines.push(framer.finish());
+    expect(lines).toEqual(['ok-1', null, 'ok-2']);
   });
 });

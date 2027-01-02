@@ -5,7 +5,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import type { UsageBackfillProgress } from '../../shared/usage-ledger';
 import { _resetUsageStoreForTesting, recordUsageTurn, startUsageStore } from './usage-attribution-store';
-import { cancelUsageBackfill, exportUsageLedger, isUsageBackfillRunning, onUsageBackfillProgress, runManagedUsageBackfill } from './usage-ledger-controls';
+import { readUsageBackfillState } from './usage-backfill';
+import { readLedgerWindow } from './usage-insights';
+import {
+  backfillUsageOnce, cancelUsageBackfill, exportUsageLedger, isUsageBackfillRunning,
+  onUsageBackfillProgress, runManagedUsageBackfill, withUsageLedger,
+} from './usage-ledger-controls';
 
 const fixture = vi.hoisted(() => ({ root: '' }));
 vi.mock('os', async (original) => ({
@@ -133,4 +138,83 @@ it('cancels an active managed backfill immediately and emits cancelling followed
   expect(seen.at(-1)).toMatchObject({ running: false });
   expect(state.providers.find((row) => row.provider === 'claude-code')).toMatchObject({ status: 'partial', reason: 'cancelled' });
   expect(state.providers.find((row) => row.provider === 'codex-cli')).toMatchObject({ status: 'partial', reason: 'cancelled', eligible: 0 });
+});
+
+it('cancels a backfill queued behind a blocked withUsageLedger read without scanning', async () => {
+  const projectDir = path.join(fixture.root, '.claude', 'projects', 'queued');
+  fs.mkdirSync(projectDir, { recursive: true });
+  const when = new Date(Date.now() - 10_000).toISOString();
+  fs.writeFileSync(path.join(projectDir, 'q.jsonl'), JSON.stringify({
+    type: 'assistant',
+    sessionId: 'q',
+    timestamp: when,
+    message: { id: 'qm-1', usage: { input_tokens: 10, output_tokens: 2 } },
+  }) + '\n');
+
+  let releaseRead!: () => void;
+  const blockedRead = withUsageLedger(() => new Promise<void>((resolve) => { releaseRead = resolve; }));
+
+  const seen: UsageBackfillProgress[] = [];
+  const queuedBackfill = runManagedUsageBackfill({
+    home: fixture.root,
+    throttleMs: 0,
+    onProgress: (progress) => seen.push(progress),
+  });
+
+  // Backfill is registered immediately even while queued behind blockedRead.
+  expect(isUsageBackfillRunning()).toBe(true);
+  expect(cancelUsageBackfill()).toBe(true);
+  expect(seen.some((event) => event.running && event.phase === 'cancelling')).toBe(true);
+
+  releaseRead();
+  await blockedRead;
+  const state = await queuedBackfill;
+
+  expect(isUsageBackfillRunning()).toBe(false);
+  expect(seen.at(-1)).toMatchObject({ running: false });
+  expect(state.providers.every((row) => row.status === 'partial' && row.reason === 'cancelled' && row.eligible === 0)).toBe(true);
+  const { turns } = await readLedgerWindow({ timeframe: 'all', provider: 'claude-code' }, path.join(fixture.root, 'usage'));
+  expect(turns).toHaveLength(0);
+});
+
+it('allows backfillUsageOnce to retry and complete on next launch after a shutdown abort', async () => {
+  const defaultDir = path.join(fixture.root, '.clubhouse', 'usage');
+  startUsageStore({ dir: defaultDir, recording: () => true });
+
+  const projectDir = path.join(fixture.root, '.claude', 'projects', 'startup');
+  fs.mkdirSync(projectDir, { recursive: true });
+  const when = new Date(Date.now() - 10_000).toISOString();
+  const lines = Array.from({ length: 12 }, (_, i) => JSON.stringify({
+    type: 'assistant',
+    sessionId: 'startup',
+    timestamp: when,
+    message: { id: `sm-${i}`, usage: { input_tokens: 5, output_tokens: 1 } },
+  })).join('\n') + '\n';
+  fs.writeFileSync(path.join(projectDir, 'startup.jsonl'), lines);
+
+  let aborted = false;
+  await backfillUsageOnce({
+    home: fixture.root,
+    batchSize: 3,
+    throttleMs: 0,
+    onProgress: (progress) => {
+      if (progress.running && progress.turnsImported >= 3 && !aborted) {
+        aborted = true;
+        expect(cancelUsageBackfill({ persistCancelled: false })).toBe(true);
+      }
+    },
+  });
+
+  expect(aborted).toBe(true);
+  // Shutdown abort must NOT persist a cancelled watermark so next launch retries.
+  expect(readUsageBackfillState(defaultDir)).toBeNull();
+  expect((await readLedgerWindow({ timeframe: 'all', provider: 'claude-code' }, defaultDir)).turns).toHaveLength(3);
+
+  // Next launch retries backfillUsageOnce() and finishes without duplicating flushed rows.
+  await backfillUsageOnce({ home: fixture.root, batchSize: 3 });
+  expect(readUsageBackfillState(defaultDir)?.providers.find((row) => row.provider === 'claude-code')).toMatchObject({
+    status: 'complete',
+    eligible: 12,
+  });
+  expect((await readLedgerWindow({ timeframe: 'all', provider: 'claude-code' }, defaultDir)).turns).toHaveLength(12);
 });

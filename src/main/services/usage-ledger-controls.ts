@@ -22,9 +22,10 @@ interface ActiveBackfill {
   controller: AbortController;
   latest: UsageBackfillProgress;
   emit: (progress: UsageBackfillProgress, force?: boolean) => void;
+  persistCancelled: boolean;
 }
 
-let activeBackfill: ActiveBackfill | null = null;
+const activeBackfills = new Set<ActiveBackfill>();
 const progressListeners = listenerSet<[progress: UsageBackfillProgress]>();
 
 /** Subscribe to throttled usage backfill progress snapshots (including running=false resets). */
@@ -38,26 +39,38 @@ export function withUsageLedger<T>(operation: () => Promise<T>): Promise<T> {
 }
 
 export function isUsageBackfillRunning(): boolean {
-  return activeBackfill !== null;
+  return activeBackfills.size > 0;
 }
 
-/** Abort the running usage backfill immediately without waiting behind the ledger queue. */
-export function cancelUsageBackfill(): boolean {
-  if (!activeBackfill) return false;
-  if (!activeBackfill.controller.signal.aborted) {
-    activeBackfill.controller.abort();
-    activeBackfill.emit({ ...activeBackfill.latest, running: true, phase: 'cancelling' }, true);
+/**
+ * Abort any queued or running usage backfill immediately without waiting behind
+ * the ledger queue. Pass `{ persistCancelled: false }` on app shutdown so an
+ * interrupted startup backfill retries cleanly on next launch.
+ */
+export function cancelUsageBackfill(options: { persistCancelled?: boolean } = {}): boolean {
+  if (activeBackfills.size === 0) return false;
+  for (const entry of activeBackfills) {
+    if (!entry.controller.signal.aborted) {
+      if (options.persistCancelled === false) entry.persistCancelled = false;
+      entry.controller.abort();
+      entry.emit({ ...entry.latest, running: true, phase: 'cancelling' }, true);
+    }
   }
   return true;
 }
 
-export async function runManagedUsageBackfill(options: {
+export interface ManagedUsageBackfillOptions {
   home?: string;
   now?: number;
   onProgress?: (progress: UsageBackfillProgress) => void;
   batchSize?: number;
   throttleMs?: number;
-} = {}): Promise<UsageBackfillState> {
+}
+
+async function runManagedBackfillInternal(
+  options: ManagedUsageBackfillOptions,
+  shouldRun?: () => boolean,
+): Promise<UsageBackfillState | null> {
   const controller = new AbortController();
   const throttleMs = options.throttleMs ?? BACKFILL_PROGRESS_THROTTLE_MS;
   const sink = (progress: UsageBackfillProgress) => {
@@ -91,20 +104,31 @@ export async function runManagedUsageBackfill(options: {
     sink(progress);
   };
 
-  const entry: ActiveBackfill = { controller, latest: initial, emit };
-  activeBackfill = entry;
+  const entry: ActiveBackfill = { controller, latest: initial, emit, persistCancelled: true };
+  // Register BEFORE waiting on withUsageLedger so cancel_backfill aborts even while queued.
+  activeBackfills.add(entry);
   try {
-    return await runUsageBackfill(options.home, options.now, {
-      signal: controller.signal,
-      batchSize: options.batchSize,
-      onProgress: (progress) => {
-        emit(controller.signal.aborted ? { ...progress, phase: 'cancelling' } : progress);
-      },
+    return await withUsageLedger(async () => {
+      if (shouldRun && !shouldRun()) return null;
+      return runUsageBackfill(options.home, options.now, {
+        signal: controller.signal,
+        batchSize: options.batchSize,
+        shouldPersistCancelled: () => entry.persistCancelled,
+        onProgress: (progress) => {
+          emit(controller.signal.aborted ? { ...progress, phase: 'cancelling' } : progress);
+        },
+      });
     });
   } finally {
-    if (activeBackfill === entry) activeBackfill = null;
-    emit({ ...entry.latest, running: false, provider: undefined }, true);
+    activeBackfills.delete(entry);
+    if (emittedOnce) {
+      emit({ ...entry.latest, running: false, provider: undefined }, true);
+    }
   }
+}
+
+export async function runManagedUsageBackfill(options: ManagedUsageBackfillOptions = {}): Promise<UsageBackfillState> {
+  return (await runManagedBackfillInternal(options))!;
 }
 
 export async function readUsageDashboard(query: UsageInsightsQuery): Promise<UsageLedgerReply> {
@@ -115,15 +139,14 @@ export async function readUsageDashboard(query: UsageInsightsQuery): Promise<Usa
   } };
 }
 
-export async function backfillUsageOnce(): Promise<void> {
+export async function backfillUsageOnce(options: ManagedUsageBackfillOptions = {}): Promise<void> {
   const dir = defaultUsageLedgerDir();
   // Development and isolated test profiles must never import the user's provider history.
   if (path.resolve(dir) !== path.join(homedir(), '.clubhouse', 'usage')) return;
-  await withUsageLedger(async () => {
-    if (readUsageLedgerPreferences(dir).clearedAt === undefined && !readUsageBackfillState(dir)) {
-      await runManagedUsageBackfill();
-    }
-  });
+  await runManagedBackfillInternal(
+    options,
+    () => readUsageLedgerPreferences(dir).clearedAt === undefined && !readUsageBackfillState(dir),
+  );
 }
 
 export const updateUsageRetention = (days: Parameters<typeof setUsageRetentionDays>[1]): Promise<void> =>
