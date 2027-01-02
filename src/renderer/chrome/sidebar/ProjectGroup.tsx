@@ -36,6 +36,8 @@ import { useToastStore } from '../../stores/toastStore';
  * naming the orchestrator and its project; it never nests across projects.
  */
 
+const EMPTY_COLLAPSED_AGENT_IDS: ReadonlySet<string> = new Set();
+
 const PinIcon = (
   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M9 3h6l-1 6 4 4H6l4-4zM12 13v8" />
@@ -216,8 +218,19 @@ export const ProjectGroup = React.memo(function ProjectGroup({
   // Pinned, the sleeping fold doesn't close itself (#2580).
   const sleepingPinned = useChromeStore((s) => s.pinnedSleepingFolds.includes(project.id));
   const finishedOpen = useChromeStore((s) => s.expandedFolds.includes(foldKey(project.id, 'finished')));
-  /** Agents whose helpers are folded away (#2231). */
-  const collapsedAgentIds = useChromeStore((s) => s.collapsedAgentIds);
+/** Agents whose helpers are folded away (#2231). Scoped to this project's agents so folding helpers in another project does not re-render this group. */
+  const projectAgentIds = useMemo(() => new Set(agents.map((a) => a.id)), [agents]);
+  const collapsedAgentKey = useChromeStore((s) => {
+    let key = '';
+    for (const id of s.collapsedAgentIds) {
+      if (projectAgentIds.has(id)) key += `${id}\0`;
+    }
+    return key;
+  });
+  const collapsedAgentIds = useMemo(
+    () => (collapsedAgentKey ? new Set(collapsedAgentKey.slice(0, -1).split('\0')) : EMPTY_COLLAPSED_AGENT_IDS),
+    [collapsedAgentKey],
+  );
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   // This project's saved agents haven't arrived yet (#4460).
   const loadingAgents = useAgentStore((s) => !!s.loadingAgentLists[project.id]);
@@ -228,7 +241,7 @@ export const ProjectGroup = React.memo(function ProjectGroup({
   const rollup = projectRollup(agents, detailed);
   const isActiveProject = project.id === activeProjectId;
   /** Everyone in the sleeping fold, helpers included. */
-  const sleepingCount = tree.sleeping.reduce((n, node) => n + 1 + descendants(node).length, 0);
+  const sleepingCount = useMemo(() => tree.sleeping.reduce((n, node) => n + 1 + descendants(node).length, 0), [tree]);
   const expanded = !collapsed;
   // On another computer the header's name, Pin and menu say so: a same-named project there reads differently.
   const named = onComputers(label, machines ?? []);
@@ -249,11 +262,25 @@ export const ProjectGroup = React.memo(function ProjectGroup({
   // (moveWithinGroup). Memoized on the order, sleep and parent links, so
   // memoized rows don't re-render on every status change.
   // Only this project's own agents reorder: a linked group's others are another project's, maybe on another machine (#3066).
-  const durableKey = JSON.stringify(agents.filter((a) => a.kind === 'durable' && a.projectId === project.id).map((a) => [a.id, a.status === 'sleeping', localParentId(a) ?? null]));
+  let durableKey = '';
+  for (const a of agents) {
+    if (a.kind === 'durable' && a.projectId === project.id) {
+      durableKey += `${a.id}\0${a.status === 'sleeping' ? '1' : '0'}\0${localParentId(a) ?? ''}\n`;
+    }
+  }
+  const agentsRef = useRef(agents);
+  agentsRef.current = agents;
   const reorder = useMemo(() => {
-    const entries = (JSON.parse(durableKey) as [string, boolean, string | null][]).map(([id, sleeping, parent]) => ({
-      id, kind: 'durable' as const, status: sleeping ? 'sleeping' as const : 'running' as const, parentAgentId: parent ?? undefined,
-    }));
+    const entries: Array<{ id: string; kind: 'durable'; status: 'sleeping' | 'running'; parentAgentId?: string }> = [];
+    for (const a of agentsRef.current) {
+      if (a.kind !== 'durable' || a.projectId !== project.id) continue;
+      entries.push({
+        id: a.id,
+        kind: 'durable',
+        status: a.status === 'sleeping' ? 'sleeping' : 'running',
+        parentAgentId: localParentId(a),
+      });
+    }
     const order = entries.map((e) => e.id);
     const groupOf = new Map<string, string[]>();
     for (const group of siblingGroups(buildProjectTree(entries))) group.forEach((id) => groupOf.set(id, group));
@@ -321,7 +348,7 @@ export const ProjectGroup = React.memo(function ProjectGroup({
 
   const renderAgent = (agent: Agent, indent = ROW_INDENT, parentKey = projectKey, depth = 1, node?: AgentNode) => {
     const hasHelpers = !!node && node.children.length > 0;
-    const folded = hasHelpers && collapsedAgentIds.includes(agent.id);
+    const folded = hasHelpers && collapsedAgentIds.has(agent.id);
     // Only a folded parent shows the roll-up, so only it walks its helpers.
     const rolled = folded ? helperRollup(node!, detailed) : undefined;
     return (
@@ -359,7 +386,7 @@ export const ProjectGroup = React.memo(function ProjectGroup({
   /** An agent and, unless folded, its helpers on a guide line, each a level deeper. */
   const renderNode = (node: AgentNode, indent: number, parentKey: string, depth: number): React.ReactNode => {
     const { agent, children } = node;
-    const open = children.length > 0 && !collapsedAgentIds.includes(agent.id);
+    const open = children.length > 0 && !collapsedAgentIds.has(agent.id);
     return (
       <React.Fragment key={agent.id}>
         {renderAgent(agent, indent, parentKey, depth, node)}
