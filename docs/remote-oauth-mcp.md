@@ -5,14 +5,14 @@ An agent can sign in to a remote MCP server, such as a project tracker, a chat t
 ## Set one up
 
 1. Open the agent's settings and choose **MCP servers**. For the Dispatcher, open **Settings > Dispatcher**.
-2. Under **Remote servers**, choose **Add server**. Enter a name and the server's address, for example `https://example.com/api/mcp/<id>`. Leave **Scopes** empty unless the service tells you which to use.
+2. Under **MCP servers**, choose **Add remote server**. Enter a name and the server's address, for example `https://example.com/api/mcp/<id>`. Leave **Scopes** empty unless the service tells you which to use.
 3. To keep the agent from sending or changing anything, turn on **Read-only tools only**. Then save.
 4. Choose **Sign in** and finish in your browser.
 
 | Status | Meaning |
 | --- | --- |
-| Not connected | No sign-in is saved. |
-| Connected | The agent can use the service's tools. |
+| Not signed in | No sign-in is saved. |
+| Signed in | The agent can use the service's tools. |
 | Reconnect needed | The service ended the sign-in, or this computer can't open it. Choose **Reconnect**. |
 
 **Disconnect** deletes the sign-in from this computer, then asks the service to end it if the service supports that. Changing the address or the scopes also ends the sign-in. Deleting the agent deletes its servers and sign-ins.
@@ -27,11 +27,12 @@ The tools reach the CLI through the Clubhouse MCP. Codex runs every Clubhouse to
 
 ## Let an agent set it up
 
-Agents have four Clubhouse tools for remote servers. They follow the same rules as the settings page.
+Agents have Clubhouse tools to inspect their MCP servers and manage remote servers. They follow the same rules as the settings page.
 
 | Tool | What it does | Permission |
 | --- | --- | --- |
-| `list_remote_mcp_servers` | Shows an agent's servers, their sign-in status and settings. | See status, output and settings (`agent.read`) |
+| `list_agent_mcp_servers` | Shows all of an agent's MCP servers in one unified list (local/shared servers and remote OAuth servers), with no env values or tokens. | See status, output and settings (`agent.read`) |
+| `list_remote_mcp_servers` | Shows an agent's remote servers, their sign-in status and settings. | See status, output and settings (`agent.read`) |
 | `configure_remote_mcp_server` | Adds a server, or changes one. A new server allows read-only tools only, unless the call says otherwise. | Manage remote MCP servers (`remote_mcp.manage`) |
 | `disconnect_remote_mcp_server` | Ends the sign-in. With `remove`, deletes the server too. | Manage remote MCP servers |
 | `start_remote_mcp_sign_in` | Opens your browser to sign in. It doesn't wait for you to finish. | Manage remote MCP servers |

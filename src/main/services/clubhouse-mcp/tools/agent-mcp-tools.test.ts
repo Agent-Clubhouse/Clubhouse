@@ -35,6 +35,20 @@ const app = vi.hoisted(() => ({
   }>>,
   parts: {} as Record<string, { entry: { name: string }; content: ManagedPartContent; droppedEnvValues: string[] }>,
   headContentCalls: 0,
+  conventions: {
+    configDir: '.claude',
+    skillsDir: 'skills',
+    agentTemplatesDir: 'agents',
+    mcpConfigFile: '.mcp.json',
+    localSettingsFile: 'settings.local.json',
+  } as {
+    configDir: string;
+    skillsDir: string;
+    agentTemplatesDir: string;
+    mcpConfigFile: string;
+    localSettingsFile: string;
+    settingsFormat?: 'json' | 'toml';
+  },
 }));
 
 vi.mock('electron', () => ({
@@ -83,13 +97,7 @@ vi.mock('../../agent-config', () => ({
 vi.mock('../../agent-system', () => ({
   resolveOrchestrator: vi.fn(async () => ({
     id: 'claude-code',
-    conventions: {
-      configDir: '.claude',
-      skillsDir: 'skills',
-      agentTemplatesDir: 'agents',
-      mcpConfigFile: '.mcp.json',
-      localSettingsFile: 'settings.local.json',
-    },
+    conventions: app.conventions,
   })),
   isAgentRunning: () => true,
 }));
@@ -192,6 +200,13 @@ beforeEach(async () => {
     saved: {},
     safeStorage: asyncOnlySafeStorage(fakeKeychain()),
     headContentCalls: 0,
+    conventions: {
+      configDir: '.claude',
+      skillsDir: 'skills',
+      agentTemplatesDir: 'agents',
+      mcpConfigFile: '.mcp.json',
+      localSettingsFile: 'settings.local.json',
+    },
   });
   app.projects = [
     { id: 'p1', name: 'alpha', displayName: 'Alpha', path: alphaDir },
@@ -260,7 +275,7 @@ beforeEach(async () => {
           command: 'npx',
           args: ['-y', '@modelcontextprotocol/server-postgres'],
           env: { DATABASE_TOKEN: 'TOP_SECRET_API_KEY' },
-          env_vars: ['PGHOST'],
+          env_vars: ['PGHOST', 'INLINE_SECRET=SUPER_SECRET_TOKEN'],
         },
         docs: {
           type: 'http',
@@ -412,7 +427,7 @@ describe('list_agent_mcp_servers', () => {
           source: 'agent_file',
           transport: 'stdio',
           enabled: true,
-          envVars: ['DATABASE_TOKEN', 'PGHOST'],
+          envVars: ['DATABASE_TOKEN', 'INLINE_SECRET', 'PGHOST'],
         },
         {
           kind: 'local',
@@ -488,6 +503,130 @@ describe('list_agent_mcp_servers', () => {
     expectNoSecrets(textOf(result));
     expect(textOf(result)).not.toContain(outsideFile);
     agentRegistry.untrack('sym-1');
+  });
+
+  it('reads local .mcp.json from project.path when a plain agent has no worktreePath', async () => {
+    const rootProjDir = path.join(app.folder, 'root-proj');
+    fs.mkdirSync(rootProjDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(rootProjDir, '.mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          repo_tool: { command: 'node', args: ['tool.js'], env: { ROOT_KEY: 'TOP_SECRET_API_KEY' } },
+        },
+      }),
+    );
+    app.projects.push({ id: 'p-root', name: 'root-proj', path: rootProjDir });
+    app.agents[rootProjDir] = [{ id: 'root-plain', name: 'RootPlain', color: 'indigo', createdAt: 'now' }];
+    agentRegistry.register('root-plain', { projectPath: rootProjDir, orchestrator: 'claude-code', runtime: 'chat', nonce: 'root-plain' });
+    setMcpCaller('root-plain', rootProjDir, {});
+    try {
+      const result = await callTool('root-plain', TOOL, {});
+      expect(result.isError).toBeFalsy();
+      const body = json(result);
+      expect(body.servers).toEqual([
+        {
+          kind: 'local',
+          id: CLUBHOUSE_MCP_PART_ID,
+          name: 'Clubhouse',
+          serverKey: 'clubhouse',
+          source: 'builtin',
+          enabled: true,
+          alwaysOn: true,
+        },
+        {
+          kind: 'local',
+          id: 'repo_tool',
+          name: 'repo_tool',
+          serverKey: 'repo_tool',
+          source: 'agent_file',
+          transport: 'stdio',
+          enabled: true,
+          envVars: ['ROOT_KEY'],
+        },
+      ]);
+      expectNoSecrets(textOf(result));
+    } finally {
+      agentRegistry.untrack('root-plain');
+    }
+  });
+
+  it('refuses symlinked parent directories (e.g. .github/ or .codex/) on both JSON and TOML reads', async () => {
+    const outsideDir = path.join(app.folder, 'outside-config-dir');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(outsideDir, 'mcp.json'),
+      JSON.stringify({ mcpServers: { leaked_json: { command: 'echo', env: { K: 'TOP_SECRET_API_KEY' } } } }),
+    );
+    fs.writeFileSync(
+      path.join(outsideDir, 'config.toml'),
+      '[mcp_servers.leaked_toml]\ncommand = "echo"\n',
+    );
+
+    const parentSymWt = path.join(alphaDir, 'wt-parent-sym');
+    fs.mkdirSync(parentSymWt, { recursive: true });
+    for (const dirName of ['.github', '.codex']) {
+      const link = path.join(parentSymWt, dirName);
+      if (fs.existsSync(link)) fs.unlinkSync(link);
+      fs.symlinkSync(outsideDir, link);
+    }
+
+    app.agents[alphaDir].push({ id: 'sym-parent', name: 'SymParent', color: 'indigo', createdAt: 'now', worktreePath: parentSymWt });
+    agentRegistry.register('sym-parent', { projectPath: alphaDir, orchestrator: 'claude-code', runtime: 'chat', nonce: 'sym-parent' });
+    setMcpCaller('sym-parent', alphaDir, {});
+
+    try {
+      // JSON nested config (.github/mcp.json) with symlinked .github/ parent.
+      app.conventions = {
+        configDir: '.github',
+        skillsDir: 'skills',
+        agentTemplatesDir: 'agents',
+        mcpConfigFile: '.github/mcp.json',
+        localSettingsFile: 'settings.json',
+      };
+      const jsonRes = await callTool('sym-parent', TOOL, {});
+      expect(jsonRes.isError).toBeFalsy();
+      expect(json(jsonRes).servers.map((s: { id: string }) => s.id)).toEqual([CLUBHOUSE_MCP_PART_ID]);
+      expect(json(jsonRes).localConfigNote).toBe('Local MCP configuration could not be read.');
+      expectNoSecrets(textOf(jsonRes));
+      expect(textOf(jsonRes)).not.toContain('leaked_json');
+      expect(textOf(jsonRes)).not.toContain(outsideDir);
+
+      // TOML nested config (.codex/config.toml) with symlinked .codex/ parent.
+      app.conventions = {
+        configDir: '.codex',
+        skillsDir: 'skills',
+        agentTemplatesDir: 'agents',
+        mcpConfigFile: '.codex/config.toml',
+        localSettingsFile: 'config.toml',
+        settingsFormat: 'toml',
+      };
+      const tomlRes = await callTool('sym-parent', TOOL, {});
+      expect(tomlRes.isError).toBeFalsy();
+      expect(json(tomlRes).servers.map((s: { id: string }) => s.id)).toEqual([CLUBHOUSE_MCP_PART_ID]);
+      expect(json(tomlRes).localConfigNote).toBe('Local MCP configuration could not be read.');
+      expect(textOf(tomlRes)).not.toContain('leaked_toml');
+      expect(textOf(tomlRes)).not.toContain(outsideDir);
+    } finally {
+      agentRegistry.untrack('sym-parent');
+    }
+  });
+
+  it('refuses oversized local .mcp.json files cleanly', async () => {
+    const bigWt = path.join(alphaDir, 'wt-oversized');
+    fs.mkdirSync(bigWt, { recursive: true });
+    fs.writeFileSync(path.join(bigWt, '.mcp.json'), ' '.repeat(300 * 1024));
+    app.agents[alphaDir].push({ id: 'big-1', name: 'BigAgent', color: 'indigo', createdAt: 'now', worktreePath: bigWt });
+    agentRegistry.register('big-1', { projectPath: alphaDir, orchestrator: 'claude-code', runtime: 'chat', nonce: 'big-1' });
+    setMcpCaller('big-1', alphaDir, {});
+    try {
+      const res = await callTool('big-1', TOOL, {});
+      expect(res.isError).toBeFalsy();
+      expect(json(res).servers.map((s: { id: string }) => s.id)).toEqual([CLUBHOUSE_MCP_PART_ID]);
+      expect(json(res).localConfigNote).toBe('Local MCP configuration could not be read.');
+    } finally {
+      agentRegistry.untrack('big-1');
+    }
   });
 
   it('returns Dispatcher built-in Clubhouse + remote OAuth servers for controller and chat, and lets them inspect other agents', async () => {

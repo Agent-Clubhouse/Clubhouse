@@ -51,7 +51,7 @@ type BadgeTone = 'neutral' | 'muted' | 'success' | 'warning' | 'accent';
 
 const BADGE_TONE: Record<BadgeTone, string> = {
   neutral: 'border-surface-1 bg-ctp-mantle text-ctp-subtext1',
-  muted: 'border-surface-1 bg-ctp-mantle text-ctp-overlay1',
+  muted: 'border-surface-1 bg-ctp-mantle text-ctp-subtext1',
   success: 'border-ctp-success/40 bg-ctp-success/10 text-ctp-success',
   warning: 'border-ctp-warning/40 bg-ctp-warning/10 text-ctp-warning',
   accent: 'border-ctp-accent/40 bg-ctp-accent/10 text-ctp-accent',
@@ -61,7 +61,7 @@ const DOT_TONE: Record<'success' | 'warning' | 'accent' | 'hollow', string> = {
   success: 'bg-ctp-success',
   warning: 'bg-ctp-warning',
   accent: 'bg-ctp-accent',
-  hollow: 'border border-ctp-overlay0',
+  hollow: 'border border-ctp-subtext1',
 };
 
 function McpBadge({
@@ -173,8 +173,14 @@ function ManagedLocalMcpRow({
         <div className="flex flex-wrap items-center gap-1.5">
           <span className={`${textRole.label} ${textRole.emphasis} truncate`}>{part.name}</span>
           <McpBadge tone="neutral">Local</McpBadge>
-          {always && <McpBadge tone="success" dot="success">Always on</McpBadge>}
-          <span className={textRole.help} data-testid="managed-part-source">{source}</span>
+          {always ? (
+            <>
+              <McpBadge tone="muted" testId="managed-part-source">{source}</McpBadge>
+              <McpBadge tone="success" dot="success">Always on</McpBadge>
+            </>
+          ) : (
+            <span className={textRole.help} data-testid="managed-part-source">{source}</span>
+          )}
         </div>
         {always ? (
           <div className={`${settingsHelp} mt-0.5`} data-testid="managed-clubhouse-part-note">{CLUBHOUSE_PART_NOTE}</div>
@@ -379,9 +385,11 @@ function UnifiedMcpServersView({
     CLUBHOUSE_PART_NOTE,
   ], query);
 
-  const visibleRemoteServers = showRemote && remoteServers
+  // Always keep an actively edited remote server mounted so switching filter or search never drops draft edits.
+  const visibleRemoteServers = remoteServers
     ? remoteServers.filter((s) =>
-        matchesQuery([
+        s.id === editingRemote
+        || (showRemote && matchesQuery([
           s.name,
           s.url,
           'remote',
@@ -389,12 +397,16 @@ function UnifiedMcpServersView({
           remoteStatusBadge(s.status, s.signingIn).label,
           s.toolAccess === 'read' ? 'read-only' : undefined,
           s.wake.enabled ? 'wake polling' : undefined,
-        ], query),
+        ], query)),
       )
     : [];
 
   const visibleLocalCount = managedLocal ? visibleManagedParts.length : (showPlainClubhouse ? 1 : 0);
   const visibleCount = visibleLocalCount + visibleRemoteServers.length;
+  const remoteLoading = showRemote && remoteServers === null && !remoteError;
+  const localLoading = Boolean(managedLocal && showLocal && managedLocal.parts === null && !managedLocal.partsError);
+  const hasUnresolvedRemote = showRemote && (remoteServers === null || Boolean(remoteError));
+  const hasUnresolvedLocal = Boolean(managedLocal && showLocal && (managedLocal.parts === null || Boolean(managedLocal.partsError)));
 
   const openAddRemote = () => {
     if (filter === 'local') setFilter('all');
@@ -406,10 +418,10 @@ function UnifiedMcpServersView({
   };
 
   const securityCopy = mode === 'dispatcher'
-    ? `Clubhouse’s built-in bridge runs locally on this computer. Remote OAuth servers belong only to ${agentName}. Sign-in tokens are encrypted in your OS keychain and never shared with other agents or stored in shared parts.`
+    ? `Clubhouse’s built-in bridge is always on. Remote OAuth servers belong only to ${agentName}. Sign-in tokens are encrypted on this computer and never shared with other agents or stored in shared parts. If a CLI is already running, new tools may appear after its next start.`
     : managedLocal
-      ? `Local servers run on this computer using your environment. Remote OAuth servers belong only to ${agentName}. Sign-in tokens are encrypted in your OS keychain and never shared with other agents or stored in shared parts.`
-      : `Built-in Clubhouse runs locally on this computer; edit other local MCP files in ${agentName}’s folder or switch to managed. Remote OAuth servers belong only to ${agentName}. Sign-in tokens are encrypted in your OS keychain and never shared with other agents.`;
+      ? `Shared and local servers use your environment and store no Clubhouse-managed secrets. Remote OAuth servers belong only to ${agentName}. Sign-in tokens are encrypted on this computer and never shared with other agents or stored in shared parts. If a CLI is already running, new tools may appear after its next start.`
+      : `Built-in Clubhouse is always on; edit other local MCP files in ${agentName}’s folder or switch to managed. Remote OAuth servers belong only to ${agentName}. Sign-in tokens are encrypted on this computer and never shared with other agents. If a CLI is already running, new tools may appear after its next start.`;
 
   const filterOptions: Array<{ id: McpFilter; label: string }> = [
     { id: 'all', label: 'All' },
@@ -529,6 +541,11 @@ function UnifiedMcpServersView({
       {managedLocal && showLocal && (managedLocal.parts === null || managedLocal.partsError) && (
         <PartCatalogStatus error={managedLocal.partsError} onRetry={managedLocal.onRetryParts} />
       )}
+      {remoteLoading && !localLoading && visibleCount === 0 && (
+        <p role="status" className="text-xs text-ctp-overlay1 py-3" data-testid="unified-mcp-remote-loading">
+          Loading remote servers…
+        </p>
+      )}
 
       <ul
         aria-label="MCP servers"
@@ -563,7 +580,7 @@ function UnifiedMcpServersView({
             />
           )
         ))}
-        {visibleCount === 0 && editingRemote === null && !(managedLocal && showLocal && managedLocal.parts === null) && (
+        {visibleCount === 0 && editingRemote === null && !hasUnresolvedRemote && !hasUnresolvedLocal && (
           <li className="py-3 text-xs text-ctp-overlay1 border-b border-surface-0" data-testid="unified-mcp-empty">
             {query.trim()
               ? 'No MCP servers match your search.'
@@ -598,7 +615,7 @@ function ManagedUnifiedMcpServers({
   mode: 'agent' | 'dispatcher';
   target: BuilderTarget;
 }) {
-  const { setup, save, error, saveFailure, dismissSaveFailure } = useBuilderSetup(target);
+  const { setup, save, error, saveFailure, dismissSaveFailure, reload: reloadSetup } = useBuilderSetup(target);
   const mcps = useManagedParts('mcp');
   const [dialog, setDialog] = useState<{ editId?: string } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -652,7 +669,10 @@ function ManagedUnifiedMcpServers({
         projectPath,
         parts: setup ? mcps.value : null,
         partsError: setup ? mcps.error : error,
-        onRetryParts: mcps.reload,
+        onRetryParts: () => {
+          reloadSetup();
+          mcps.reload();
+        },
         selectedIds,
         setupError: setup ? error : null,
         saveFailure,

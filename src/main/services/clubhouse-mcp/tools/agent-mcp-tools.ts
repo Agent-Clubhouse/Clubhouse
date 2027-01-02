@@ -7,14 +7,16 @@
  * existence oracle. Environment variable values, header values, OAuth tokens,
  * refresh tokens, and client secrets are never included in the response.
  */
+import { constants as fsConstants, type BigIntStats } from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { CLUBHOUSE_MCP_PART_ID } from '../../../../shared/managed-agents-types';
 import { parseMcpJson } from '../../../../shared/mcp-config';
 import type { McpServerDef } from '../../../../shared/types';
+import { fillBuffer } from '../../../util/fill-buffer';
 import type { AgentConfigTarget } from '../../agent-config-reader';
 import { tomlMcpServerNames } from '../../agent-mcp-servers';
-import { readLocalMcpJson, readProjectAgentDefaults, type SettingsConventions } from '../../agent-settings-service';
+import { readProjectAgentDefaults, type SettingsConventions } from '../../agent-settings-service';
 import { resolveOrchestrator } from '../../agent-system';
 import { managedAgents } from '../../managed-agents';
 import { objectSchema } from '../input-schema';
@@ -47,6 +49,9 @@ export interface AgentLocalMcpServer {
   missing?: true;
 }
 
+const LOCAL_MCP_MAX_BYTES = 256 * 1024;
+const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 const BUILTIN_CLUBHOUSE: AgentLocalMcpServer = {
   kind: 'local',
   id: CLUBHOUSE_MCP_PART_ID,
@@ -57,8 +62,20 @@ const BUILTIN_CLUBHOUSE: AgentLocalMcpServer = {
   alwaysOn: true,
 };
 
-function uniqueSorted(names: Iterable<string>): string[] {
-  return [...new Set(names)].filter(Boolean).sort();
+/** Keep only valid env variable names; strip any accidental `KEY=value` suffix so secrets never leak. */
+function sanitizeEnvVarName(raw: string): string | null {
+  const eq = raw.indexOf('=');
+  const candidate = (eq >= 0 ? raw.slice(0, eq) : raw).trim();
+  return ENV_VAR_NAME_RE.test(candidate) ? candidate : null;
+}
+
+function uniqueSortedEnvVars(names: Iterable<string>): string[] {
+  const out = new Set<string>();
+  for (const name of names) {
+    const clean = sanitizeEnvVarName(name);
+    if (clean) out.add(clean);
+  }
+  return [...out].sort();
 }
 
 function transportOf(def: McpServerDef): LocalMcpTransport | undefined {
@@ -70,6 +87,81 @@ function transportOf(def: McpServerDef): LocalMcpTransport | undefined {
   return undefined;
 }
 
+/**
+ * Read one ordinary file strictly inside `root` with zero symlink traversal on
+ * any path component (parent dirs or leaf), non-blocking open (rejects FIFOs),
+ * TOCTOU re-verification, and a 256 KiB cap. Returns `null` when absent.
+ */
+async function readContainedLocalFile(root: string, relative: string): Promise<string | null> {
+  let anchor: string;
+  try {
+    anchor = await fsp.realpath(root);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    throw err;
+  }
+  const anchorStat = await fsp.lstat(anchor, { bigint: true });
+  if (!anchorStat.isDirectory()) throw new Error('Agent root is not a directory.');
+  const verified = new Map<string, BigIntStats>([[anchor, anchorStat]]);
+
+  const segments = relative.split(/[\\/]/);
+  let file = anchor;
+  for (let i = 0; i < segments.length; i++) {
+    const segment = segments[i];
+    if (!segment || segment === '.' || segment === '..') throw new Error('Unsafe MCP config path.');
+    file = path.join(file, segment);
+    let stat: BigIntStats;
+    try {
+      stat = await fsp.lstat(file, { bigint: true });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+      throw err;
+    }
+    if (stat.isSymbolicLink()) throw new Error('Symlinked MCP config path is not read.');
+    if (i < segments.length - 1 && !stat.isDirectory()) throw new Error('MCP config ancestor is not a directory.');
+    verified.set(file, stat);
+  }
+
+  const expected = verified.get(file)!;
+  if (!expected.isFile()) throw new Error('MCP config must be an ordinary file.');
+  if (expected.size > BigInt(LOCAL_MCP_MAX_BYTES)) throw new Error('MCP config exceeds size limit.');
+
+  const same = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino;
+  const verifyPaths = async () => {
+    for (const [member, before] of verified) {
+      const current = await fsp.lstat(member, { bigint: true });
+      const actual = await fsp.realpath(member);
+      const within = path.relative(anchor, actual);
+      if (
+        current.isSymbolicLink()
+        || !same(before, current)
+        || path.isAbsolute(within)
+        || within === '..'
+        || within.startsWith(`..${path.sep}`)
+      ) {
+        throw new Error('MCP config path changed while reading.');
+      }
+    }
+  };
+
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+  const handle = await fsp.open(file, flags);
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isFile() || !same(expected, stat) || stat.size > BigInt(LOCAL_MCP_MAX_BYTES)) {
+      throw new Error('MCP config changed while opening.');
+    }
+    await verifyPaths();
+    const bytes = Buffer.alloc(LOCAL_MCP_MAX_BYTES + 1);
+    const size = await fillBuffer(handle, bytes);
+    if (size > LOCAL_MCP_MAX_BYTES) throw new Error('MCP config exceeds size limit.');
+    await verifyPaths();
+    return bytes.subarray(0, size).toString('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
 /** Project plain MCP config entries to safe metadata only: never env values, headers, or command/URL credentials. */
 function safeLocalDefs(
   defs: Record<string, McpServerDef>,
@@ -79,7 +171,7 @@ function safeLocalDefs(
   for (const [key, def] of Object.entries(defs)) {
     if (key === 'clubhouse') continue;
     const transport = transportOf(def);
-    const envVars = uniqueSorted([
+    const envVars = uniqueSortedEnvVars([
       ...(Array.isArray(def.env_vars) ? def.env_vars : []),
       ...(def.env && typeof def.env === 'object' ? Object.keys(def.env) : []),
     ]);
@@ -119,7 +211,7 @@ async function listManagedLocalServers(target: AgentConfigTarget): Promise<Agent
       continue;
     }
     if (head.content.serverKey === 'clubhouse') continue;
-    const envVars = uniqueSorted([
+    const envVars = uniqueSortedEnvVars([
       ...(head.content.envVars ?? []),
       ...Object.keys(head.content.env ?? {}),
       ...head.droppedEnvValues,
@@ -144,6 +236,7 @@ async function listPlainLocalServers(target: AgentConfigTarget): Promise<{
 }> {
   const servers: AgentLocalMcpServer[] = [{ ...BUILTIN_CLUBHOUSE }];
   const { agent, project } = target;
+  const agentRoot = agent.worktreePath || project.path;
   let localConfigNote: string | undefined;
 
   let conventions: SettingsConventions | undefined;
@@ -168,12 +261,10 @@ async function listPlainLocalServers(target: AgentConfigTarget): Promise<{
 
   if (conventions?.settingsFormat === 'toml') {
     servers.push(...await readProjectDefaults());
-    if (agent.worktreePath && conventions.mcpConfigFile) {
+    if (agentRoot && conventions.mcpConfigFile) {
       try {
-        const tomlPath = path.join(agent.worktreePath, conventions.mcpConfigFile);
-        const st = await fsp.lstat(tomlPath);
-        if (!st.isSymbolicLink() && st.isFile()) {
-          const toml = await fsp.readFile(tomlPath, 'utf-8');
+        const toml = await readContainedLocalFile(agentRoot, conventions.mcpConfigFile);
+        if (toml !== null) {
           const listed = tomlMcpServerNames(toml);
           const known = new Set(servers.map((s) => s.serverKey));
           for (const name of listed.names) {
@@ -190,32 +281,21 @@ async function listPlainLocalServers(target: AgentConfigTarget): Promise<{
           }
         }
       } catch {
-        // telemetry-exempt: missing or unreadable optional TOML file adds no entries
+        // telemetry-exempt: return safe note without exposing paths or file contents
+        localConfigNote = 'Local MCP configuration could not be read.';
       }
     }
     return { servers, ...(localConfigNote && { localConfigNote }) };
   }
 
-  if (agent.worktreePath) {
+  if (agentRoot) {
     try {
       const mcpFile = conventions?.mcpConfigFile ?? '.mcp.json';
-      const candidate = path.join(agent.worktreePath, mcpFile);
-      let isSymlink = false;
-      try {
-        const st = await fsp.lstat(candidate);
-        isSymlink = st.isSymbolicLink();
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
-      }
-      if (isSymlink) {
-        localConfigNote = 'Local MCP configuration could not be read.';
+      const raw = await readContainedLocalFile(agentRoot, mcpFile);
+      if (raw !== null) {
+        servers.push(...safeLocalDefs(parseMcpJson(raw), 'agent_file'));
       } else {
-        const raw = await readLocalMcpJson(agent.worktreePath, conventions);
-        if (raw !== null) {
-          servers.push(...safeLocalDefs(parseMcpJson(raw), 'agent_file'));
-        } else {
-          servers.push(...await readProjectDefaults());
-        }
+        servers.push(...await readProjectDefaults());
       }
     } catch {
       // telemetry-exempt: return safe note without exposing paths or file contents

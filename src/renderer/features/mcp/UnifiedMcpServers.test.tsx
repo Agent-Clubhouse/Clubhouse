@@ -180,10 +180,15 @@ describe('UnifiedMcpServers', () => {
       const githubRow = screen.getByTestId('remote-mcp-server-s2');
       expect(within(githubRow).getByTestId('remote-mcp-status')).toHaveTextContent('Reconnect needed');
 
-      // Security separation note clearly states OS keychain isolation.
-      expect(screen.getByTestId('unified-mcp-security-note')).toHaveTextContent(/OS keychain/);
+      // Security separation note clearly states encryption and running-CLI notice.
+      expect(screen.getByTestId('unified-mcp-security-note')).toHaveTextContent(/encrypted on this computer/);
+      expect(screen.getByTestId('unified-mcp-security-note')).toHaveTextContent(/next start/);
       expect(screen.getByTestId('unified-mcp-add-local')).toBeEnabled();
       expect(screen.getByTestId('unified-mcp-add-remote')).toBeEnabled();
+
+      // Muted badges (Built-in, Read-only, Not signed in) use high-contrast text-ctp-subtext1 (not text-ctp-overlay1).
+      expect(within(items[0]).getByTestId('managed-part-source')).toHaveClass('text-ctp-subtext1');
+      expect(within(items[0]).getByTestId('managed-part-source')).not.toHaveClass('text-ctp-overlay1');
     });
 
     it('filters by All / Local / Remote and searches across both kinds', async () => {
@@ -281,6 +286,62 @@ describe('UnifiedMcpServers', () => {
         toolAccess: 'read',
       }));
     });
+
+    it('keeps an active remote edit form mounted across filter and search changes', async () => {
+      remoteServers = [remoteView({ id: 's1', name: 'Tracker', url: 'https://tracker.example/mcp', status: 'connected' })];
+      render(<UnifiedMcpServers agentId="agent-1" agentName="web" managedTarget={MANAGED_TARGET} />);
+      await waitFor(() => expect(screen.getByTestId('remote-mcp-server-s1')).toBeInTheDocument());
+
+      await click('Edit Tracker');
+      const nameInput = screen.getByLabelText('Name') as HTMLInputElement;
+      fireEvent.change(nameInput, { target: { value: 'Tracker Draft' } });
+
+      // Switching to Local filter or typing a non-matching search must not unmount the active edit form.
+      fireEvent.click(screen.getByTestId('unified-mcp-filter-local'));
+      expect(screen.getByTestId('remote-mcp-form')).toBeInTheDocument();
+      expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Tracker Draft');
+
+      fireEvent.change(screen.getByTestId('unified-mcp-search'), { target: { value: 'zzzz-no-match' } });
+      expect(screen.getByTestId('remote-mcp-form')).toBeInTheDocument();
+      expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Tracker Draft');
+      expect(screen.queryByTestId('unified-mcp-empty')).not.toBeInTheDocument();
+    });
+
+    it('retries loading setup as well as MCP parts when setup load fails', async () => {
+      managedApi.getSetup
+        .mockResolvedValueOnce({ ok: false as const, code: 'failed' as const, message: 'Disk busy.' } as never)
+        .mockResolvedValue({ ok: true as const, value: managedSetup });
+
+      render(<UnifiedMcpServers agentId="agent-1" agentName="web" managedTarget={MANAGED_TARGET} />);
+      expect(await screen.findByText('Disk busy.')).toBeInTheDocument();
+      expect(managedApi.getSetup).toHaveBeenCalledTimes(1);
+
+      await click('Retry');
+      await waitFor(() => expect(managedApi.getSetup).toHaveBeenCalledTimes(2));
+      expect(await screen.findByTestId('managed-part-toggle-part-playwright')).toBeInTheDocument();
+    });
+  });
+
+  describe('loading and error states', () => {
+    it('does not show a false empty state while remote servers are loading or when remote load fails', async () => {
+      let resolveList!: (rows: RemoteMcpServerView[]) => void;
+      remoteApi.list.mockImplementationOnce(() => new Promise<RemoteMcpServerView[]>((r) => { resolveList = r; }));
+
+      render(<UnifiedMcpServers agentId="agent-1" agentName="plain-agent" />);
+      fireEvent.click(screen.getByTestId('unified-mcp-filter-remote'));
+      expect(screen.getByTestId('unified-mcp-remote-loading')).toHaveTextContent('Loading remote servers…');
+      expect(screen.queryByTestId('unified-mcp-empty')).not.toBeInTheDocument();
+
+      await act(async () => { resolveList([]); });
+      expect(await screen.findByTestId('unified-mcp-empty')).toHaveTextContent('No remote OAuth servers yet.');
+
+      cleanup();
+      remoteApi.list.mockRejectedValueOnce(new Error('bridge offline'));
+      render(<UnifiedMcpServers agentId="agent-1" agentName="plain-agent" />);
+      fireEvent.click(screen.getByTestId('unified-mcp-filter-remote'));
+      expect(await screen.findByRole('alert')).toHaveTextContent('bridge offline');
+      expect(screen.queryByTestId('unified-mcp-empty')).not.toBeInTheDocument();
+    });
   });
 
   describe('plain agent', () => {
@@ -330,7 +391,7 @@ describe('UnifiedMcpServers', () => {
       expect(within(slack).getByTestId('remote-mcp-status')).toHaveTextContent('Signed in');
       expect(slack).toHaveTextContent('Read-only');
       expect(slack).toHaveTextContent('Wake polling');
-      expect(screen.getByTestId('unified-mcp-security-note')).toHaveTextContent(/OS keychain/);
+      expect(screen.getByTestId('unified-mcp-security-note')).toHaveTextContent(/encrypted on this computer/);
       expect(screen.queryByTestId('unified-mcp-add-local')).not.toBeInTheDocument();
     });
   });
