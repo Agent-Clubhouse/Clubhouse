@@ -1,5 +1,5 @@
 import { useControllerWaiting } from './useNeedsAttention';
-import { useId, useLayoutEffect, useRef } from 'react';
+import { memo, useId, useLayoutEffect, useRef } from 'react';
 import type { Agent, AgentDetailedStatus } from '../../../shared/types';
 import type { InspectorControllerHelper } from '../../../shared/dispatcher-inspector';
 import { AgentRow } from './AgentRow';
@@ -27,7 +27,7 @@ import { helperStatusLine, type DispatcherHelperSummary, type HelperOwnershipSta
  * Its status is the chat's, and working while a request the user made is
  * under way (#3220).
  */
-export function DispatcherRow({ agent, detailed, requestsUnderWay = 0, active, projectPath, loadError, onSelect }: {
+export const DispatcherRow = memo(function DispatcherRow({ agent, detailed, requestsUnderWay = 0, active, projectPath, loadError, onSelect }: {
   agent?: Agent;
   detailed?: AgentDetailedStatus;
   /** The user's requests it is still working on. */
@@ -71,7 +71,7 @@ export function DispatcherRow({ agent, detailed, requestsUnderWay = 0, active, p
       />
     </div>
   );
-}
+});
 
 /** Where a Dispatcher row sits: peers at one level, a controller one level under its owner, helpers nested under the controller. */
 const OWNER_LEVEL = { level: 1, indent: 8 } as const;
@@ -203,7 +203,7 @@ function useRunDot(agentId: string | null | undefined, hold = true): 'working' |
  * its dot says whether it is running and in a turn, and whether the active
  * run's last turn failed.
  */
-export function DispatcherWorkRow({ agentId, running, active, onSelect }: {
+export const DispatcherWorkRow = memo(function DispatcherWorkRow({ agentId, running, active, onSelect }: {
   agentId?: string;
   running: boolean;
   active: boolean;
@@ -226,7 +226,7 @@ export function DispatcherWorkRow({ agentId, running, active, onSelect }: {
       />
     </div>
   );
-}
+});
 
 /** A two-line row under the controller: who it is, then its details in `children`. */
 function ChildRow({ name, avatarLetter = name, tag, dot, children, ...row }: Omit<RowProps, 'level'> & {
@@ -329,7 +329,7 @@ function HelperOwnershipRow({ helper, now, active, modelBadge, onSelect }: {
  * task, state and time in it, and taps waiting for the Dispatcher. Picking one
  * opens its view, where a person can answer its permission prompt.
  */
-export function DispatcherHelpersRows({ helpers, debugHelpers = [], activeId, onSelect, onSelectDebugHelper }: {
+export const DispatcherHelpersRows = memo(function DispatcherHelpersRows({ helpers, debugHelpers = [], activeId, onSelect, onSelectDebugHelper }: {
   helpers: DispatcherHelperSummary[];
   /** While debug is on, live generic helpers supplement summaries; summaries win on overlap. */
   debugHelpers?: InspectorControllerHelper[];
@@ -377,7 +377,7 @@ export function DispatcherHelpersRows({ helpers, debugHelpers = [], activeId, on
       })}
     </div>
   );
-}
+});
 
 /** A remote Dispatcher's published state as a status dot. */
 function remoteDot(state: RemoteDispatcherState): AgentDot {
@@ -398,7 +398,7 @@ const REMOTE_NOTE: Partial<Record<RemoteDispatcherState, string>> = { offline: '
  * target while this computer has no chat for it, and opens its status then.
  * Its controller sits one level under it and opens a desktop-only read-only conversation (#3474).
  */
-export function RemoteDispatcherRow({ remote, chat, iconUrl, active, onSelect, controllerActive, onSelectController }: {
+export const RemoteDispatcherRow = memo(function RemoteDispatcherRow({ remote, chat, iconUrl, active, onSelect, controllerActive, onSelectController }: {
   remote: RemoteDispatcherPresence;
   /** Its chat agent under this computer's namespaced id, once its snapshot is here. */
   chat?: Agent;
@@ -441,4 +441,4 @@ export function RemoteDispatcherRow({ remote, chat, iconUrl, active, onSelect, c
       />
     </div>
   );
-}
+});

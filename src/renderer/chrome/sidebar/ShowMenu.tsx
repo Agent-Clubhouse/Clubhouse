@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SatelliteConnection, SatelliteState } from '../../stores/annexClientStore';
 import { moveListFocus } from '../../components/layers';
 import { holdChromeSurface } from '../telemetry';
@@ -39,7 +39,7 @@ function needsAction(sat: SatelliteConnection): boolean {
   return kind === 'needs-pairing' || kind === 'update-needed' || kind === 'local-off';
 }
 
-export function ShowMenu({ satellites, show, needsByHost, onShow, onRetry, onAnnexSettings }: {
+export const ShowMenu = memo(function ShowMenu({ satellites, show, needsByHost, onShow, onRetry, onAnnexSettings }: {
   satellites: SatelliteConnection[];
   show: ShowFilter;
   /** Agents waiting on the user, keyed by machine id or LOCAL_HOST. */
@@ -67,13 +67,17 @@ export function ShowMenu({ satellites, show, needsByHost, onShow, onRetry, onAnn
   // While the menu is open it is where the user is (spec §8).
   useEffect(() => (open ? holdChromeSurface('host_menu') : undefined), [open]);
 
+  // Connected first, then by name.
+  const sorted = useMemo(
+    () => [...satellites].sort((a, b) =>
+      (a.state === 'connected' ? 0 : 1) - (b.state === 'connected' ? 0 : 1) || a.alias.localeCompare(b.alias)),
+    [satellites],
+  );
+
   if (satellites.length === 0) return null;
 
   const machine = show !== 'all' && show !== 'local' ? satellites.find((s) => s.id === show) : undefined;
   const label = show === 'local' ? 'This computer' : machine ? machine.alias : 'All computers';
-  // Connected first, then by name.
-  const sorted = [...satellites].sort((a, b) =>
-    (a.state === 'connected' ? 0 : 1) - (b.state === 'connected' ? 0 : 1) || a.alias.localeCompare(b.alias));
   const hidden = show === 'all' ? 0 : Object.entries(needsByHost)
     .filter(([host]) => host !== (show === 'local' ? LOCAL_HOST : show))
     .reduce((n, [, count]) => n + count, 0);
@@ -155,4 +159,4 @@ export function ShowMenu({ satellites, show, needsByHost, onShow, onRetry, onAnn
       )}
     </div>
   );
-}
+});

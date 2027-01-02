@@ -14,6 +14,7 @@ import { usePendingPermissionStore } from '../stores/pendingPermissionStore';
 import { useCommandPaletteStore } from '../stores/commandPaletteStore';
 import { usePluginStore } from '../plugins/plugin-store';
 import { useOrderedShallow } from '../hooks/useOrderedShallow';
+import type { InspectorControllerHelper } from '../../shared/dispatcher-inspector';
 import type { PluginRegistryEntry } from '../../shared/plugin-types';
 import type { Agent } from '../../shared/types';
 import { stabilizeAgentsByProject, useSidebarOrder } from './sidebar/useSidebarOrder';
@@ -84,8 +85,15 @@ function shortMachineLabel(alias: string | undefined, idTail = ''): string {
 }
 
 const NO_NAMES: Record<string, string> = {};
+const EMPTY_HOST_COUNTS: Record<string, number> = {};
 const EMPTY_MACHINES: MachineInfo[] = [];
 const EMPTY_MENU_ITEMS: MenuItem[] = [];
+const EMPTY_DEBUG_HELPERS: InspectorControllerHelper[] = [];
+
+function hasKeys(obj: Record<string, unknown>): boolean {
+  for (const _ in obj) return true;
+  return false;
+}
 
 /** Tells `onRemoved` which ids left the list. An empty list at startup removes nothing. */
 function useRemovedIds(list: ReadonlyArray<{ id: string }>, onRemoved: (removed: string[]) => void) {
@@ -226,9 +234,9 @@ export function ChromeSidebar() {
     [projects, satelliteProjects, machineOrder, links, effectiveShow],
   );
   const treeProjects = network.projects;
-  const treeAgents = useMemo(() => ({ ...agents, ...remoteAgents }), [agents, remoteAgents]);
-  const treeDetailed = useMemo(() => ({ ...detailed, ...remoteDetailed }), [detailed, remoteDetailed]);
-  const treeIcons = useMemo(() => ({ ...projectIcons, ...remoteProjectIcons }), [projectIcons, remoteProjectIcons]);
+  const treeAgents = useMemo(() => (hasKeys(remoteAgents) ? { ...agents, ...remoteAgents } : agents), [agents, remoteAgents]);
+  const treeDetailed = useMemo(() => (hasKeys(remoteDetailed) ? { ...detailed, ...remoteDetailed } : detailed), [detailed, remoteDetailed]);
+  const treeIcons = useMemo(() => (hasKeys(remoteProjectIcons) ? { ...projectIcons, ...remoteProjectIcons } : projectIcons), [projectIcons, remoteProjectIcons]);
   const localProjectIds = useMemo(() => new Set(projects.map((p) => p.id)), [projects]);
   const prevAgentsByProjectRef = useRef<Record<string, Agent[]>>({});
   const agentsByProject = useMemo(() => {
@@ -304,6 +312,7 @@ export function ChromeSidebar() {
   // Needs you covers every host, so a blocked agent anywhere is one click away.
   const needs = useEveryHostNeedsAttention(localNeeds);
   const needsByHost = useMemo(() => {
+    if (needs.length === 0) return EMPTY_HOST_COUNTS;
     const counts: Record<string, number> = {};
     for (const item of needs) counts[item.hostId ?? LOCAL_HOST] = (counts[item.hostId ?? LOCAL_HOST] ?? 0) + 1;
     return counts;
@@ -478,6 +487,7 @@ export function ChromeSidebar() {
   }, []);
   const openDispatcherWorkRow = useCallback(() => openDispatcher({ work: true }), []);
   const openDispatcherHelper = useCallback((agentId: string) => openDispatcher({ helper: agentId }), []);
+  const openDispatcherDebugHelper = useCallback((agentId: string) => openDispatcher({ debugTarget: { kind: 'helper', agentId } }), []);
 
   const onShow = useCallback((next: string) => {
     useNetworkSidebarStore.getState().setShow(next);
@@ -664,12 +674,12 @@ export function ChromeSidebar() {
       {dispatcherAgentId && (
         <DispatcherHelpersRows
           helpers={dispatcherHelpers}
-          debugHelpers={dispatcherDebug && dispatcherWorkId ? debugHelpers : []}
+          debugHelpers={dispatcherDebug && dispatcherWorkId ? debugHelpers : EMPTY_DEBUG_HELPERS}
           activeId={dispatcherShown && !selectedRemoteMachine
             ? selectedDispatcherHelper ?? dispatcherDebugTarget?.agentId ?? null
             : null}
           onSelect={openDispatcherHelper}
-          onSelectDebugHelper={(agentId) => openDispatcher({ debugTarget: { kind: 'helper', agentId } })}
+          onSelectDebugHelper={openDispatcherDebugHelper}
         />
       )}
 
