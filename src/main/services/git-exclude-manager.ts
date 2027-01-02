@@ -2,6 +2,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { replaceFile } from '../util/atomic-file';
 import { keyedSerialQueue } from '../util/serial-queue';
+import { logFailure } from './log-failure';
 
 /**
  * Manages entries in .git/info/exclude (shared across all worktrees instantly,
@@ -104,8 +105,9 @@ async function replaceExcludeFile(filePath: string, content: string): Promise<vo
       try {
         await fsp.copyFile(tempPath, filePath);
         return 'recovered';
-      } catch {
+      } catch (copyError) {
         // telemetry-exempt: retain the complete flushed candidate and report the original rename error.
+        logFailure('core:git', 'Failed to copy fallback exclude file after rename error', copyError);
         return 'retain';
       }
     },

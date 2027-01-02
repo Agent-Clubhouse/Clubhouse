@@ -66,10 +66,20 @@ type ExcludeOutcome = 'written' | 'present' | 'skipped';
  * written, is logged and left as it is ('skipped'). 'present' means it was already complete.
  */
 async function installLocalExcludes(projectPath: string, beforeChange?: () => void): Promise<ExcludeOutcome> {
+  let target: { file: string; prefix: string } | undefined;
   try {
-    const target = await excludeTarget(projectPath);
-    if (!target) return 'skipped';
-    const { file, prefix } = target;
+    target = await excludeTarget(projectPath);
+  } catch (err) {
+    beforeChange?.(); // A retired guarded creation is a refusal, not a soft exclude failure.
+    // telemetry-exempt: a non-Git folder leaves the checkout untouched; logged, never thrown.
+    appLog('core:agent-config', 'info', 'Could not update the repository exclude file; left unchanged', {
+      meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
+    });
+    return 'skipped';
+  }
+  if (!target) return 'skipped';
+  const { file, prefix } = target;
+  try {
     let content = '';
     try {
       const stat = await fsp.stat(file);
@@ -93,8 +103,8 @@ async function installLocalExcludes(projectPath: string, beforeChange?: () => vo
     return 'written';
   } catch (err) {
     beforeChange?.(); // A retired guarded creation is a refusal, not a soft exclude failure.
-    // telemetry-exempt: a non-Git folder or unwritable exclude file leaves the checkout untouched; logged, never thrown.
-    appLog('core:agent-config', 'info', 'Could not update the repository exclude file; left unchanged', {
+    // telemetry-exempt: an unwritable exclude file leaves the checkout untouched; logged, never thrown.
+    appLog('core:agent-config', 'warn', 'Could not update the repository exclude file; left unchanged', {
       meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
     });
     return 'skipped';

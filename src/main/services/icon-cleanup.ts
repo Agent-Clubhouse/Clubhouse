@@ -6,6 +6,7 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
+import { logFailure } from './log-failure';
 
 export interface IconReferenceFile { file: string; optional?: boolean; rows(value: unknown): unknown }
 function references(files: readonly IconReferenceFile[]): Set<string> | undefined {
@@ -58,7 +59,12 @@ export function captureIconCleanup(directory: string, id: string, files: readonl
         assertRemoteManagementAuthority();
         if (!settled()) continue;
         await fsp.unlink(candidate.file);
-      } catch { /* telemetry-exempt: a completed metadata commit stays true; uncertain cleanup retains the image. */ }
+      } catch (err) {
+        // telemetry-exempt: a completed metadata commit stays true; uncertain cleanup retains the image.
+        if ((err as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+          logFailure('core:agent-config', 'Failed to remove unreferenced icon file', err);
+        }
+      }
     }
   };
 }

@@ -111,6 +111,8 @@ export async function probe(file: string) { try { await fs.unlink(file); } catch
     ['src/main/services/usage-attribution-store.ts', 2],
     ['src/main/services/agent-ids.ts', 2],
     ['src/main/services/project-store.ts', 2],
+    ['src/main/services/agent-settings-service.ts', 2],
+    ['src/main/services/local-excludes.ts', 2],
   ];
 
   it.each(enforcedFiles)(
@@ -163,7 +165,7 @@ export function probe(file: string) { try { fs.unlinkSync(file); } catch {} }`],
   });
 
   it.each([
-    ['src/main/services/agent-settings-service.ts', 2],
+    ['src/main/services/marketplace-service.ts', 2],
     ['src/main/util/state-file-backup.ts', 2],
     ['src/main/services/helper-granted-level.ts', 2],
   ])('is not enabled in explicitly ignored file %s, tracked for cleanup, where the telemetry severity is unchanged', async (file, severity) => {
