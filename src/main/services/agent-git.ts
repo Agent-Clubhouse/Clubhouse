@@ -163,10 +163,22 @@ export function execGitFileAsync(
   const git = currentCreationGit();
   if (git) return git.run(args, cwd, signal);
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, env: { ...projectGitEnv(), ...env }, encoding: 'utf-8', maxBuffer, ...(signal ? { signal } : {}) }, (error, stdout, stderr) => {
-      if (error) reject(Object.assign(error, { stderr }));
-      else resolve(stdout);
-    });
+    execFile(
+      'git',
+      args,
+      {
+        cwd,
+        env: { ...projectGitEnv(), ...env, LC_ALL: 'C', LANGUAGE: 'C', GIT_TERMINAL_PROMPT: '0' },
+        encoding: 'utf-8',
+        maxBuffer,
+        windowsHide: true,
+        ...(signal ? { signal } : {}),
+      },
+      (error, stdout, stderr) => {
+        if (error) reject(Object.assign(error, { stderr }));
+        else resolve(stdout);
+      },
+    );
   });
 }
 

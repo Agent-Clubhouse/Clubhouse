@@ -162,13 +162,30 @@ describe('agent storage', () => {
 });
 
 describe('local Git invocation', () => {
-  it('sends separate arguments and passes cancellation through', async () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('sends separate arguments, C locale, non-interactive prompt, windowsHide, and cancellation through', async () => {
+    vi.stubEnv('LC_ALL', 'fr_FR.UTF-8');
+    vi.stubEnv('LANGUAGE', 'de');
+    vi.stubEnv('GIT_TERMINAL_PROMPT', '1');
+    vi.stubEnv('GIT_DIR', '/ambient/.git');
     const args = ['branch', 'a b'];
     const { signal } = new AbortController();
     await expect(execGitFileAsync(args, 'project', 1024, signal)).resolves.toBe('output\n');
     expect(execFile).toHaveBeenCalledWith('git', args, expect.objectContaining({
-      cwd: 'project', encoding: 'utf-8', maxBuffer: 1024, signal,
+      cwd: 'project',
+      encoding: 'utf-8',
+      maxBuffer: 1024,
+      windowsHide: true,
+      signal,
+      env: expect.objectContaining({
+        LC_ALL: 'C',
+        LANGUAGE: 'C',
+        GIT_TERMINAL_PROMPT: '0',
+      }),
     }), expect.any(Function));
+    const opts = execFile.mock.calls.at(-1)![2] as { env: NodeJS.ProcessEnv };
+    expect(opts.env.GIT_DIR).toBeUndefined();
   });
 
   it('rejects with the command error', async () => {

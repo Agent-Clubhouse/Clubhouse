@@ -12,6 +12,7 @@ afterEach(() => {
 
 describe('classifyGitFailure', () => {
   it.each([
+    [{ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }, 'max_buffer'],
     [{ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', killed: true, signal: 'SIGTERM' }, 'max_buffer'],
     [{ killed: true, signal: 'SIGTERM' }, 'timeout'],
     [{ code: 'ETIMEDOUT' }, 'timeout'],
@@ -24,6 +25,15 @@ describe('classifyGitFailure', () => {
     [undefined, 'nonzero_exit'],
   ])('%j → %s', (err, errorType) => {
     expect(classifyGitFailure(err).errorType).toBe(errorType);
+  });
+
+  it('classifies ERR_CHILD_PROCESS_STDIO_MAXBUFFER as max_buffer (not timeout) even when SIGTERM killed it', () => {
+    expect(classifyGitFailure({ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' })).toEqual({
+      errorType: 'max_buffer', exitCode: undefined, timedOut: false,
+    });
+    expect(classifyGitFailure({ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', killed: true, signal: 'SIGTERM' })).toEqual({
+      errorType: 'max_buffer', exitCode: undefined, timedOut: false,
+    });
   });
 
   it('keeps the exit code but not the text', () => {
