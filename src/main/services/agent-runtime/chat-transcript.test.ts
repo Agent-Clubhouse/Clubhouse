@@ -760,3 +760,104 @@ describe('transcript hardening (#2198)', () => {
     expect(await lastSeqFor('agent-1', 's1')).toBe(1);
   });
 });
+
+describe('hot-path existsSync removal and ENOENT recovery (#4451)', () => {
+  const delta = (seq: number, sessionId = 's1', text = 'chunk'): ChatEvent => ({
+    v: CHAT_CONTRACT_VERSION,
+    agentId: 'agent-1',
+    sessionId,
+    seq,
+    ts: seq,
+    type: 'agent_message_chunk',
+    data: { messageId: 'm1', text },
+  });
+
+  afterEach(() => {
+    vi.mocked(fsp.appendFile).mockReset();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('makes zero synchronous fs.existsSync calls during appendChatEvent and flush on a cached session', async () => {
+    await appendChatEvent(start(1, 's1', 1));
+    await flushTranscript('agent-1');
+
+    const existsSync = vi.spyOn(fs, 'existsSync');
+    for (let seq = 2; seq <= 6; seq++) await appendChatEvent(ev(seq));
+    await appendChatEvent(delta(7, 's1', 'hello'));
+    await appendChatEvent(delta(8, 's1', ' world'));
+    await flushTranscript('agent-1');
+
+    expect(existsSync).not.toHaveBeenCalled();
+    expect((await readChatTranscript('agent-1')).map((e) => e.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  });
+
+  it('recreates the session directory and persists a structural event when the folder is removed underneath a cached session', async () => {
+    await appendChatEvent(start(1, 's1', 1));
+    await flushTranscript('agent-1');
+
+    const dir = path.dirname(transcriptPath('agent-1', 's1'));
+    fs.rmSync(dir, { recursive: true, force: true });
+    expect(fs.existsSync(dir)).toBe(false);
+
+    await appendChatEvent(ev(2));
+    await flushTranscript('agent-1');
+
+    expect(fs.existsSync(dir)).toBe(true);
+    expect(await readChatTranscript('agent-1')).toEqual([ev(2)]);
+    resetTranscriptCache();
+    expect(await readChatTranscript('agent-1')).toEqual([ev(2)]);
+    expect(await lastSeqFor('agent-1', 's1')).toBe(2);
+  });
+
+  it('recreates the session directory and persists buffered streaming deltas when the folder is removed underneath a cached session', async () => {
+    await appendChatEvent(start(1, 's1', 1));
+    await flushTranscript('agent-1');
+
+    const dir = path.dirname(transcriptPath('agent-1', 's1'));
+    fs.rmSync(dir, { recursive: true, force: true });
+    expect(fs.existsSync(dir)).toBe(false);
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await appendChatEvent(delta(2, 's1', 'part-1'));
+    await appendChatEvent(delta(3, 's1', 'part-2'));
+    await flushTranscript('agent-1');
+
+    expect(fs.existsSync(dir)).toBe(true);
+    expect(await readChatTranscript('agent-1')).toEqual([delta(2, 's1', 'part-1'), delta(3, 's1', 'part-2')]);
+    resetTranscriptCache();
+    expect(await readChatTranscript('agent-1')).toEqual([delta(2, 's1', 'part-1'), delta(3, 's1', 'part-2')]);
+    expect(await lastSeqFor('agent-1', 's1')).toBe(3);
+  });
+
+  it('retries ENOENT at most once and does not loop infinitely if append keeps failing', async () => {
+    await appendChatEvent(start(1, 's1', 1));
+    const appendSpy = vi.mocked(fsp.appendFile);
+    appendSpy.mockClear();
+    appendSpy.mockRejectedValue(Object.assign(new Error('ENOENT: missing dir'), { code: 'ENOENT' }));
+
+    await expect(appendChatEvent(ev(2))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(appendSpy).toHaveBeenCalledTimes(2);
+
+    // Also verify bounded single retry on buffered delta flush.
+    appendSpy.mockReset();
+    await appendChatEvent(ev(2));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await appendChatEvent(delta(3, 's1', 'buffered'));
+    appendSpy.mockClear();
+    appendSpy.mockRejectedValue(Object.assign(new Error('ENOENT: missing dir'), { code: 'ENOENT' }));
+
+    await expect(flushTranscript('agent-1')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(appendSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not resurrect a removed session directory when flushing a stale dirty index without new events', async () => {
+    await appendChatEvent(ev(1));
+    const dir = path.dirname(transcriptPath('agent-1', 's1'));
+    fs.rmSync(dir, { recursive: true, force: true });
+    expect(fs.existsSync(dir)).toBe(false);
+
+    await flushTranscript('agent-1');
+    expect(fs.existsSync(dir)).toBe(false);
+  });
+});
