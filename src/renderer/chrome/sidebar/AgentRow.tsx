@@ -173,6 +173,73 @@ function ActivityTime({ at, label }: { at: number; label: string }) {
   return <time dateTime={new Date(at).toISOString()} aria-label={`${label}: ${ago}`} className="text-ctp-overlay1 tabular-nums whitespace-nowrap">{ago}</time>;
 }
 
+interface AgentRowOverlayProps {
+  agent: Agent;
+  extraActions?: ActionDef[];
+  menu: { x: number; y: number } | null;
+  card: DOMRect | null;
+  cardRef: React.RefObject<HTMLDivElement | null>;
+  dot: AgentDot;
+  detailed?: AgentDetailedStatus;
+  projectPath?: string;
+  machineName?: string;
+  offline: boolean;
+  onSelect: (agent: Agent) => void;
+  onOpenTerminal?: (agent: Agent) => void;
+  onCloseMenu: () => void;
+  onCloseCard: () => void;
+  onKeepCardOpen: () => void;
+  onScheduleCardClose: () => void;
+  onCardBlurOut: (e: React.FocusEvent) => void;
+}
+
+/**
+ * Mounted only while the row's context menu or hover card is open so idle
+ * sidebar rows avoid action-hook subscriptions and managed-status reads.
+ */
+function AgentRowOverlay({
+  agent, extraActions, menu, card, cardRef, dot, detailed, projectPath, machineName, offline,
+  onSelect, onOpenTerminal, onCloseMenu, onCloseCard, onKeepCardOpen, onScheduleCardClose, onCardBlurOut,
+}: AgentRowOverlayProps) {
+  const rowActions = useAgentRowActions(agent);
+  const actions = extraActions?.length ? [...rowActions, ...extraActions] : rowActions;
+  const run = (action: ActionDef, from: 'menu' | 'card') => {
+    if (REVEAL_FIRST.has(action.id)) onSelect(agent);
+    action.handler();
+    if (from === 'card') {
+      onCloseCard();
+      reportChromeFeature('hover_card_action');
+    }
+  };
+
+  if (menu) {
+    const menuActions = actions.map((a) => ({ ...a, handler: () => run(a, 'menu') }));
+    return <AgentContextMenu actions={menuActions} position={menu} onClose={onCloseMenu} />;
+  }
+  if (card) {
+    return (
+      <AgentHoverCard
+        ref={cardRef}
+        agent={agent}
+        machineName={machineName}
+        offline={offline}
+        dot={dot}
+        detailed={detailed}
+        projectPath={projectPath}
+        anchor={card}
+        actions={actions}
+        onOpenTerminal={onOpenTerminal && agent.kind === 'durable' ? () => { onCloseCard(); onOpenTerminal(agent); reportChromeFeature('hover_card_action'); } : undefined}
+        onAction={(action) => run(action, 'card')}
+        onMouseEnter={onKeepCardOpen}
+        onMouseLeave={onScheduleCardClose}
+        onFocus={onKeepCardOpen}
+        onBlur={onCardBlurOut}
+      />
+    );
+  }
+  return null;
+}
+
 export const AgentRow = React.memo(function AgentRow({
   agent, dot, detailed, active, indent, projectPath, onSelect, onOpenTerminal, level = 2, parentKey, extraActions, highlight, drag, dropEdge,
   helperCount = 0, helpersExpanded = true, helperNeeds = 0, helperWorking = 0, onToggleHelpers, machine, machineId, machineName, offline = false,
@@ -202,13 +269,15 @@ export const AgentRow = React.memo(function AgentRow({
   const timeLabel = sleeping ? 'Sleeping since' : detailed ? 'Last activity' : 'Started';
   const rowRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
-  const rowActions = useAgentRowActions(agent);
-  const actions = extraActions?.length ? [...rowActions, ...extraActions] : rowActions;
+  // useAgentRowActions always yields at least Pop Out unless the agent is still being created.
+  const hasActions = agent.status !== 'creating' || (extraActions?.length ?? 0) > 0;
   const canMove = !!extraActions?.some((a) => a.id === 'move-up' || a.id === 'move-down');
   const armRefocus = useRefocusAfterMove();
 
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [card, setCard] = useState<DOMRect | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const closeCard = useCallback(() => setCard(null), []);
   const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useSurfaceWhile(menu !== null, 'row_menu');
@@ -245,16 +314,6 @@ export const AgentRow = React.memo(function AgentRow({
     setMenu({ x, y });
     reportChromeFeature('row_menu_open');
   };
-
-  const run = (action: ActionDef, from: 'menu' | 'card') => {
-    if (REVEAL_FIRST.has(action.id)) onSelect(agent);
-    action.handler();
-    if (from === 'card') {
-      setCard(null);
-      reportChromeFeature('hover_card_action');
-    }
-  };
-  const menuActions = actions.map((a) => ({ ...a, handler: () => run(a, 'menu') }));
 
   // The wrapper keeps the legacy test ids and takes clicks; the treeitem inside
   // is the focusable, announced row (ProjectTree owns its tabindex), and the overflow button sits beside it
@@ -367,7 +426,7 @@ export const AgentRow = React.memo(function AgentRow({
             </span>
           )}
         </div>
-        {actions.length > 0 && (
+        {hasActions && (
           <IconButton
             tip="More actions"
             label={`More actions for ${accessibleName}`}
@@ -384,24 +443,25 @@ export const AgentRow = React.memo(function AgentRow({
           </IconButton>
         )}
       </div>
-      {menu && <AgentContextMenu actions={menuActions} position={menu} onClose={() => setMenu(null)} />}
-      {card && !menu && (
-        <AgentHoverCard
-          ref={cardRef}
+      {(menu || card) && (
+        <AgentRowOverlay
           agent={agent}
-          machineName={machineName ?? machine}
-          offline={offline}
+          extraActions={extraActions}
+          menu={menu}
+          card={card}
+          cardRef={cardRef}
           dot={dot}
           detailed={detailed}
           projectPath={projectPath}
-          anchor={card}
-          actions={actions}
-          onOpenTerminal={onOpenTerminal && agent.kind === 'durable' ? () => { setCard(null); onOpenTerminal(agent); reportChromeFeature('hover_card_action'); } : undefined}
-          onAction={(action) => run(action, 'card')}
-          onMouseEnter={keepOpen}
-          onMouseLeave={scheduleClose}
-          onFocus={keepOpen}
-          onBlur={onBlurOut}
+          machineName={machineName ?? machine}
+          offline={offline}
+          onSelect={onSelect}
+          onOpenTerminal={onOpenTerminal}
+          onCloseMenu={closeMenu}
+          onCloseCard={closeCard}
+          onKeepCardOpen={keepOpen}
+          onScheduleCardClose={scheduleClose}
+          onCardBlurOut={onBlurOut}
         />
       )}
     </>
