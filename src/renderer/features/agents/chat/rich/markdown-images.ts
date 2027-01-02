@@ -39,13 +39,19 @@ const MARKER = '#chat-local-image-';
 /** Characters of loaded web images kept (about 32 MB), so a re-render shows them again without asking. */
 const LOADED_MAX_CHARS = 32 * 1024 * 1024;
 const loaded = new Map<string, string>();
+const pendingRemote = new Map<string, Promise<string>>();
 let loadedChars = 0;
 
 function remember(src: string, url: string): void {
   if (url.length > LOADED_MAX_CHARS) return;
+  const previous = loaded.get(src);
+  if (previous !== undefined) {
+    loadedChars -= previous.length;
+    loaded.delete(src);
+  }
   loaded.set(src, url);
   loadedChars += url.length;
-  while (loadedChars > LOADED_MAX_CHARS) {
+  while (loadedChars > LOADED_MAX_CHARS && loaded.size > 0) {
     const oldest = loaded.keys().next().value as string;
     loadedChars -= loaded.get(oldest)?.length ?? 0;
     loaded.delete(oldest);
@@ -170,6 +176,10 @@ export function rewriteMarkdownImages(html: string, local?: { nonce: string; loc
     }
     if (isWebUrl(src)) {
       const cached = loaded.get(src);
+      if (cached !== undefined) {
+        loaded.delete(src);
+        loaded.set(src, cached);
+      }
       img.replaceWith(cached ? makeImage(doc, cached, alt) : makeLoadButton(doc, src, alt));
       continue;
     }
@@ -296,11 +306,28 @@ export function handleRemoteImageClick(event: React.MouseEvent<HTMLElement>): bo
   if (!button || !event.currentTarget.contains(button)) return false;
   event.preventDefault();
   const src = button.getAttribute(ATTR) ?? '';
+  const cached = loaded.get(src);
+  if (cached !== undefined) {
+    loaded.delete(src);
+    loaded.set(src, cached);
+    button.replaceWith(makeImage(button.ownerDocument, cached, ''));
+    return true;
+  }
   const label = button.firstElementChild;
   button.disabled = true;
   if (label) label.textContent = 'Loading image…';
-  window.clubhouse.chat.fetchRemoteImage(src).then(dataUrlOf).then((url) => {
-    remember(src, url);
+  let request = pendingRemote.get(src);
+  if (!request) {
+    const created = window.clubhouse.chat.fetchRemoteImage(src).then(dataUrlOf).then((url) => {
+      remember(src, url);
+      return url;
+    }).finally(() => {
+      if (pendingRemote.get(src) === created) pendingRemote.delete(src);
+    });
+    request = created;
+    pendingRemote.set(src, request);
+  }
+  request.then((url) => {
     button.replaceWith(makeImage(button.ownerDocument, url, ''));
   }, (err: unknown) => {
     // telemetry-exempt: shown on the button; the link itself is still in the title.
@@ -314,6 +341,7 @@ export function handleRemoteImageClick(event: React.MouseEvent<HTMLElement>): bo
 /** For tests. */
 export function clearLoadedImages(): void {
   loaded.clear();
+  pendingRemote.clear();
   loadedChars = 0;
   localCache.clear();
 }

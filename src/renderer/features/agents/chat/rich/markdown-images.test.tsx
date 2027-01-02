@@ -109,6 +109,30 @@ describe('Markdown images', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Load image/ }));
     expect(await screen.findByText('Images from this address are not loaded')).toBeTruthy();
   });
+
+  it('reuses cached and in-flight remote images when duplicate buttons are clicked without leaking cache budget', async () => {
+    flags = { richChatContent: true };
+    let resolveFetch!: (value: { mimeType: string; data: Uint8Array }) => void;
+    fetchRemoteImage.mockImplementation(() => new Promise((resolve) => { resolveFetch = resolve; }));
+    const { container } = render(
+      <>
+        <Markdown text="![a](https://example.com/dup.png)" />
+        <Markdown text="![b](https://example.com/dup.png)" />
+      </>,
+    );
+    const buttons = await screen.findAllByRole('button', { name: /Load image/ });
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[0]);
+    fireEvent.click(buttons[1]);
+    expect(fetchRemoteImage).toHaveBeenCalledTimes(1);
+    resolveFetch({ mimeType: 'image/png', data: PNG });
+    await waitFor(() => expect(container.querySelectorAll('img[src^="data:image/png"]')).toHaveLength(2));
+
+    // A third button for the same URL resolves synchronously from cache with no second IPC fetch.
+    const extra = render(<Markdown text="![c](https://example.com/dup.png)" />);
+    await waitFor(() => expect(extra.container.querySelectorAll('img[src^="data:image/png"]')).toHaveLength(1));
+    expect(fetchRemoteImage).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('Markdown local images (#2422)', () => {

@@ -12,6 +12,7 @@ import { parseNamespacedId } from '../../../../stores/remoteProjectStore';
 export const CLIENT_TTL_MS = 60_000;
 export const CLIENT_FAILURE_TTL_MS = 30_000;
 const MAX = 300;
+const MAX_REPOS = 200;
 
 const results = new Map<string, { at: number; result: GithubRefResult }>();
 const pending = new Map<string, Promise<GithubRefResult>>();
@@ -26,23 +27,31 @@ function fresh(entry: { at: number; result: GithubRefResult } | undefined, now: 
 
 /** The cached answer, if it's still fresh. */
 export function peekGithubRef(ref: GithubRef, now = Date.now()): GithubRefResult | undefined {
-  const entry = results.get(keyOf(ref));
-  return fresh(entry, now) ? entry.result : undefined;
+  const key = keyOf(ref);
+  const entry = results.get(key);
+  if (!fresh(entry, now)) return undefined;
+  results.delete(key);
+  results.set(key, entry);
+  return entry.result;
 }
 
 /** Look a reference up, reusing a fresh answer or a lookup already on its way. Never rejects. */
 export function fetchGithubRef(ref: GithubRef, now = Date.now()): Promise<GithubRefResult> {
   const key = keyOf(ref);
   const entry = results.get(key);
-  if (fresh(entry, now)) return Promise.resolve(entry.result);
+  if (fresh(entry, now)) {
+    results.delete(key);
+    results.set(key, entry);
+    return Promise.resolve(entry.result);
+  }
   const inFlight = pending.get(key);
   if (inFlight) return inFlight;
   const p = Promise.resolve()
     .then(() => window.clubhouse.git.githubRef(ref.repo, ref.kind, ref.id))
     .catch((): GithubRefResult => ({ ok: false, reason: 'unavailable' }))
     .then((result) => {
-      if (results.size >= MAX) results.delete(results.keys().next().value!);
       results.delete(key);
+      if (results.size >= MAX) results.delete(results.keys().next().value!);
       results.set(key, { at: now, result });
       return result;
     })
@@ -73,17 +82,21 @@ export function resolveRemoteGithubRepo(projectId: string): Promise<string | nul
 
 function cachedRepo(key: string, read: () => Promise<string | null>): Promise<string | null> {
   let p = repos.get(key);
-  if (!p) {
-    p = Promise.resolve()
-      .then(read)
-      // telemetry-exempt: no repository means bare references stay plain text.
-      .catch((): null => null)
-      .then((r) => {
-        if (!r) repos.delete(key);
-        return r ?? null;
-      });
+  if (p) {
+    repos.delete(key);
     repos.set(key, p);
+    return p;
   }
+  p = Promise.resolve()
+    .then(read)
+    // telemetry-exempt: no repository means bare references stay plain text.
+    .catch((): null => null)
+    .then((r) => {
+      if (!r && repos.get(key) === p) repos.delete(key);
+      return r ?? null;
+    });
+  while (repos.size >= MAX_REPOS) repos.delete(repos.keys().next().value!);
+  repos.set(key, p);
   return p;
 }
 

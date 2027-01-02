@@ -11,7 +11,7 @@ import { Markdown } from '../MessageBlocks';
 import { CommandCard } from '../ToolBlocks';
 import type { ToolCallItem } from '../../../../stores/chatStore';
 import { GithubRefCardBody, RichLinkProvider, RichText, openLink } from './RichLinks';
-import { resetGithubRefClient, fetchGithubRef, CLIENT_TTL_MS } from './github-ref-client';
+import { resetGithubRefClient, fetchGithubRef, peekGithubRef, resolveGithubRepo, CLIENT_TTL_MS } from './github-ref-client';
 import { makeGithubRef } from './link-tokens';
 import { resetRichChatContentFlag } from './rich-flag';
 
@@ -318,5 +318,42 @@ describe('file and folder links (#3189)', () => {
     openLink('https://example.com/docs', { agentId: 'a1', projectId: 'p1', repo: null });
     expect(openLinkIpc).toHaveBeenCalledTimes(1);
     expect(window.clubhouse.app.openExternalUrl).toHaveBeenCalledWith('https://example.com/docs');
+  });
+});
+
+describe('github-ref-client cache bounds and LRU refresh', () => {
+  it('refreshes an expired entry at capacity without evicting an unrelated fresh entry', async () => {
+    await fetchGithubRef(makeGithubRef('o/r', 'issue', '1'), 30_000);
+    await fetchGithubRef(makeGithubRef('o/r', 'issue', '2'), 0);
+    for (let i = 3; i <= 300; i++) {
+      await fetchGithubRef(makeGithubRef('o/r', 'issue', String(i)), 30_000);
+    }
+    expect(peekGithubRef(makeGithubRef('o/r', 'issue', '1'), 60_001)).toBeDefined();
+
+    await fetchGithubRef(makeGithubRef('o/r', 'issue', '2'), 60_001);
+    expect(peekGithubRef(makeGithubRef('o/r', 'issue', '1'), 60_001)).toBeDefined();
+    expect(peekGithubRef(makeGithubRef('o/r', 'issue', '2'), 60_001)).toBeDefined();
+  });
+
+  it('bounds the resolved GitHub repo cache and keeps recently used directories', async () => {
+    const githubRepo = vi.fn(async (dir: string) => `org/repo-${dir.split('/').pop()}`);
+    window.clubhouse.git.githubRepo = githubRepo;
+
+    for (let i = 0; i < 200; i++) {
+      await resolveGithubRepo(`/work/dir-${i}`);
+    }
+    // Touch dir-0 so dir-1 becomes the least-recently-used entry.
+    await resolveGithubRepo('/work/dir-0');
+    expect(githubRepo).toHaveBeenCalledTimes(200);
+
+    // Adding a 201st directory evicts dir-1, keeping dir-0 cached.
+    await resolveGithubRepo('/work/dir-200');
+    expect(githubRepo).toHaveBeenCalledTimes(201);
+
+    await resolveGithubRepo('/work/dir-0');
+    expect(githubRepo).toHaveBeenCalledTimes(201);
+
+    await resolveGithubRepo('/work/dir-1');
+    expect(githubRepo).toHaveBeenCalledTimes(202);
   });
 });
