@@ -7,8 +7,25 @@ export function ActionOwnerUsage({ onOpen }: { onOpen: (id: string) => void }) {
   const { names } = useActionNames();
   const { value: groups, error, reload } = useActionsRead((api) => api.usage());
   useEffect(() => {
-    const timer = setInterval(reload, 60_000);
-    return () => clearInterval(timer);
+    let staleWhileHidden = false;
+    const timer = setInterval(() => {
+      if (document.hidden) {
+        staleWhileHidden = true;
+        return;
+      }
+      reload();
+    }, 60_000);
+    const onVisibilityChange = () => {
+      if (!document.hidden && staleWhileHidden) {
+        staleWhileHidden = false;
+        reload();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      clearInterval(timer);
+    };
   }, [reload]);
   return (
     <div data-testid="actions-owner-usage">

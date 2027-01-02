@@ -19,8 +19,6 @@ export function UpdateBanner({ variant = 'bar' }: { variant?: 'bar' | 'card' } =
   const dismissed = useUpdateStore((s) => s.dismissed);
   const dismiss = useUpdateStore((s) => s.dismiss);
   const openUpdateDownload = useUpdateStore((s) => s.openUpdateDownload);
-  const agents = useAgentStore((s) => s.agents);
-  const dispatcher = useDispatcherStore((s) => s.state);
   const [showGate, setShowGate] = useState(false);
   const [simulateMode, setSimulateMode] = useState(false);
   const [gateAgents, setGateAgents] = useState<UpdateGateAgent[]>([]);
@@ -69,15 +67,14 @@ export function UpdateBanner({ variant = 'bar' }: { variant?: 'bar' | 'card' } =
 
   const hasFailedBefore = isReady && status.applyAttempted;
 
-  const runningAgents = Object.values(agents).filter((a) => a.status === 'running');
-  const hasRunningAgents = runningAgents.length > 0;
-
   const refreshGateAgents = useCallback(async () => {
     const attempt = gateAttempt.current;
     const sequence = ++refreshSequence.current;
     try {
       const live = await window.clubhouse.app.getLiveAgentsForUpdate();
       if (attempt !== gateAttempt.current || sequence !== refreshSequence.current) return;
+      const agents = useAgentStore.getState().agents;
+      const dispatcher = useDispatcherStore.getState().state;
       setGateAgents((previous) => {
         // resumeStrategy comes from the main process, which derives it from the
         // provider's session capability — the same source the capture path uses.
@@ -102,7 +99,7 @@ export function UpdateBanner({ variant = 'bar' }: { variant?: 'bar' | 'card' } =
     } finally {
       if (attempt === gateAttempt.current && sequence === refreshSequence.current) setGateLoading(false);
     }
-  }, [agents, dispatcher]);
+  }, []);
 
   const openGate = () => {
     gateAttempt.current++;
@@ -123,12 +120,20 @@ export function UpdateBanner({ variant = 'bar' }: { variant?: 'bar' | 'card' } =
   };
 
   useEffect(() => {
-    if (showGate) {
-      setGateLoading(true);
-      refreshGateAgents();
-      pollRef.current = setInterval(refreshGateAgents, 2000);
-    }
-    return () => { if (pollRef.current) clearInterval(pollRef.current); };
+    if (!showGate) return;
+    setGateLoading(true);
+    void refreshGateAgents();
+    pollRef.current = setInterval(() => {
+      if (!document.hidden) void refreshGateAgents();
+    }, 2000);
+    const onVisibilityChange = () => {
+      if (!document.hidden) void refreshGateAgents();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (pollRef.current) clearInterval(pollRef.current);
+    };
   }, [showGate, refreshGateAgents]);
 
   // Dev-only: listen for Debug > Simulate Update Restart menu
@@ -147,6 +152,7 @@ export function UpdateBanner({ variant = 'bar' }: { variant?: 'bar' | 'card' } =
   }, []);
 
   const handleRestart = async () => {
+    const hasRunningAgents = Object.values(useAgentStore.getState().agents).some((a) => a.status === 'running');
     if (hasRunningAgents) {
       openGate();
       return;
@@ -168,6 +174,7 @@ export function UpdateBanner({ variant = 'bar' }: { variant?: 'bar' | 'card' } =
   };
 
   const handleGateConfirm = async () => {
+    const agents = useAgentStore.getState().agents;
     const agentNames: Record<string, string> = {};
     const agentMeta: Record<string, { kind: string; mission?: string; model?: string; worktreePath?: string }> = {};
     for (const a of gateAgents) {
